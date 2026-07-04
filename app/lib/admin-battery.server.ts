@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import type { CatalogEntry, GamePackRound } from "~/lib/gamepack";
@@ -137,6 +138,18 @@ type SpotifyUserProfile = {
   id: string;
   display_name?: string;
 };
+
+const spotifyProfileCacheTtlMs = 15 * 60 * 1_000;
+const spotifyProfileCache = new Map<string, { profile: SpotifyUserProfile; expiresAt: number }>();
+const spotifyProfileInFlight = new Map<string, Promise<SpotifyUserProfile>>();
+
+function hashTokenCandidate(candidate: TokenCandidate) {
+  return `${candidate.source}:${createHash("sha256").update(candidate.token).digest("hex")}`;
+}
+
+function spotifyProfileCacheKey(candidates: TokenCandidate[]) {
+  return candidates.map(hashTokenCandidate).join("|");
+}
 
 type PlaylistRoundSeed = {
   trackId: string;
@@ -307,8 +320,31 @@ async function spotifyGetWithCandidates(url: string, candidates: TokenCandidate[
 }
 
 async function fetchCurrentUserProfile(candidates: TokenCandidate[]) {
-  const response = await spotifyGetWithCandidates("https://api.spotify.com/v1/me", candidates);
-  return (await response.json()) as SpotifyUserProfile;
+  const cacheKey = spotifyProfileCacheKey(candidates);
+  const cached = spotifyProfileCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.profile;
+  }
+
+  const inFlight = spotifyProfileInFlight.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const request = (async () => {
+    const response = await spotifyGetWithCandidates("https://api.spotify.com/v1/me", candidates);
+    const profile = (await response.json()) as SpotifyUserProfile;
+    spotifyProfileCache.set(cacheKey, {
+      profile,
+      expiresAt: Date.now() + spotifyProfileCacheTtlMs,
+    });
+    return profile;
+  })().finally(() => {
+    spotifyProfileInFlight.delete(cacheKey);
+  });
+
+  spotifyProfileInFlight.set(cacheKey, request);
+  return request;
 }
 
 async function fetchPlaylistMeta(playlistId: string, candidates: TokenCandidate[]) {

@@ -20,6 +20,8 @@ export function meta({}: Route.MetaArgs) {
 }
 
 const FINAL_STANDINGS_ANTHEM_URI = "spotify:track:6GxhckZeqoWNF9n9XS91HS";
+const SPOTIFY_DEVICE_REFRESH_MS = 60_000;
+const SPOTIFY_PLAY_RETRY_MS = 5_000;
 
 export default function HostGame({ params }: Route.ComponentProps) {
   const roomId = params.roomId;
@@ -121,12 +123,12 @@ export default function HostGame({ params }: Route.ComponentProps) {
     void refreshSpotifyDevices();
     const timer = window.setInterval(() => {
       void refreshSpotifyDevices();
-    }, 8_000);
+    }, SPOTIFY_DEVICE_REFRESH_MS);
 
     return () => {
       window.clearInterval(timer);
     };
-  }, [refreshSpotifyDevices, spotifyConnected, token]);
+  }, [refreshSpotifyDevices, token]);
 
   const progress = useMemo(() => {
     if (room.state.lifecycle !== "running") {
@@ -148,26 +150,33 @@ export default function HostGame({ params }: Route.ComponentProps) {
 
     const autoplayKey = `${room.state.roundIndex}:${room.round.id}:${room.state.phaseStartedAt}`;
     let disposed = false;
+    let nextAttemptAt = 0;
 
     const attemptPlay = async () => {
       if (disposed) {
         return;
       }
 
-      if (autoPlayedRef.current === autoplayKey && !spotifyError) {
+      if (autoPlayedRef.current === autoplayKey) {
+        return;
+      }
+
+      if (Date.now() < nextAttemptAt) {
         return;
       }
 
       const played = await playSpotifyTrack(room.round.spotifyUri, room.round.startMs);
       if (played) {
         autoPlayedRef.current = autoplayKey;
+      } else {
+        nextAttemptAt = Date.now() + SPOTIFY_PLAY_RETRY_MS;
       }
     };
 
     void attemptPlay();
     const retryTimer = window.setInterval(() => {
       void attemptPlay();
-    }, 1500);
+    }, 1_000);
 
     return () => {
       disposed = true;
@@ -181,7 +190,6 @@ export default function HostGame({ params }: Route.ComponentProps) {
     room.state.phase,
     room.state.phaseStartedAt,
     playSpotifyTrack,
-    spotifyError,
   ]);
 
   useEffect(() => {
@@ -191,32 +199,39 @@ export default function HostGame({ params }: Route.ComponentProps) {
 
     const autoplayKey = `finished:${roomId}:${room.state.roundIndex}`;
     let disposed = false;
+    let nextAttemptAt = 0;
 
     const attemptPlay = async () => {
       if (disposed) {
         return;
       }
 
-      if (autoPlayedRef.current === autoplayKey && !spotifyError) {
+      if (autoPlayedRef.current === autoplayKey) {
+        return;
+      }
+
+      if (Date.now() < nextAttemptAt) {
         return;
       }
 
       const played = await playSpotifyTrack(FINAL_STANDINGS_ANTHEM_URI, 0);
       if (played) {
         autoPlayedRef.current = autoplayKey;
+      } else {
+        nextAttemptAt = Date.now() + SPOTIFY_PLAY_RETRY_MS;
       }
     };
 
     void attemptPlay();
     const retryTimer = window.setInterval(() => {
       void attemptPlay();
-    }, 1500);
+    }, 1_000);
 
     return () => {
       disposed = true;
       window.clearInterval(retryTimer);
     };
-  }, [room.state.lifecycle, room.state.roundIndex, roomId, playSpotifyTrack, spotifyError]);
+  }, [room.state.lifecycle, room.state.roundIndex, roomId, playSpotifyTrack]);
 
   useEffect(() => {
     if (room.state.lifecycle === "running" || room.state.lifecycle === "finished") {

@@ -58,6 +58,8 @@ const NOT_READY_GRACE_MS = 1_200;
 const PLAYBACK_ERROR_WINDOW_MS = 4_500;
 const PLAYBACK_ERROR_BURST_COUNT = 4;
 const DEVICE_BLOCK_MS = 90_000;
+const DEVICE_CACHE_TTL_MS = 30_000;
+const RATE_LIMIT_FALLBACK_MS = 60_000;
 
 function nowStamp() {
   const now = new Date();
@@ -157,6 +159,10 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
   const recentPlaybackErrorTsRef = useRef<number[]>([]);
   const blockedDeviceIdsRef = useRef<Map<string, number>>(new Map());
   const preferExternalDeviceUntilRef = useRef(0);
+  const availableDevicesCacheRef = useRef<{ devices: SpotifyAvailableDevice[]; fetchedAt: number } | null>(null);
+  const availableDevicesInFlightRef = useRef<Promise<SpotifyAvailableDevice[]> | null>(null);
+  const spotifyRateLimitedUntilRef = useRef(0);
+  const lastRateLimitLogAtRef = useRef(0);
 
   const [ready, setReady] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -204,11 +210,63 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       recentPlaybackErrorTsRef.current = [];
       blockedDeviceIdsRef.current.clear();
       preferExternalDeviceUntilRef.current = 0;
+      availableDevicesCacheRef.current = null;
+      availableDevicesInFlightRef.current = null;
+      spotifyRateLimitedUntilRef.current = 0;
+      lastRateLimitLogAtRef.current = 0;
       setConnected(false);
       setReady(false);
       setDeviceId(null);
       lastPlayerStateRef.current = "";
       logDebug(`player: reset (${reason}).`);
+    },
+    [logDebug],
+  );
+
+  const getBackoffMsFromResponse = useCallback((response: Response) => {
+    const retryAfter = response.headers.get("Retry-After");
+    if (!retryAfter) {
+      return RATE_LIMIT_FALLBACK_MS;
+    }
+
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.max(1_000, seconds * 1_000);
+    }
+
+    const retryDate = Date.parse(retryAfter);
+    if (Number.isFinite(retryDate)) {
+      return Math.max(1_000, retryDate - Date.now());
+    }
+
+    return RATE_LIMIT_FALLBACK_MS;
+  }, []);
+
+  const noteRateLimit = useCallback(
+    (path: string, response: Response) => {
+      const backoffMs = getBackoffMsFromResponse(response);
+      const until = Date.now() + backoffMs;
+      spotifyRateLimitedUntilRef.current = Math.max(spotifyRateLimitedUntilRef.current, until);
+      const roundedSeconds = Math.ceil(backoffMs / 1_000);
+      setError(`Spotify rate limit reached. Waiting about ${roundedSeconds}s before retrying.`);
+      logDebug(`rate-limit: ${path} returned 429; backing off for ${roundedSeconds}s.`);
+    },
+    [getBackoffMsFromResponse, logDebug],
+  );
+
+  const isRateLimited = useCallback(
+    (path: string) => {
+      const remainingMs = spotifyRateLimitedUntilRef.current - Date.now();
+      if (remainingMs <= 0) {
+        return false;
+      }
+
+      const now = Date.now();
+      if (now - lastRateLimitLogAtRef.current > 5_000) {
+        lastRateLimitLogAtRef.current = now;
+        logDebug(`rate-limit: skipped ${path}; retry in ${Math.ceil(remainingMs / 1_000)}s.`);
+      }
+      return true;
     },
     [logDebug],
   );
@@ -503,6 +561,10 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
         return { ok: false, status: 401, response: null as Response | null };
       }
 
+      if (isRateLimited(path)) {
+        return { ok: false, status: 429, response: null as Response | null };
+      }
+
       const response = await fetch(`https://api.spotify.com/v1${path}`, {
         method: "PUT",
         headers: {
@@ -512,9 +574,13 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
 
+      if (response.status === 429) {
+        noteRateLimit(path, response);
+      }
+
       return { ok: response.ok, status: response.status, response };
     },
-    [logDebug],
+    [isRateLimited, logDebug, noteRateLimit],
   );
 
   const spotifyGet = useCallback(
@@ -524,6 +590,10 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
         return { ok: false, status: 401, response: null as Response | null };
       }
 
+      if (isRateLimited(path)) {
+        return { ok: false, status: 429, response: null as Response | null };
+      }
+
       const response = await fetch(`https://api.spotify.com/v1${path}`, {
         method: "GET",
         headers: {
@@ -531,51 +601,83 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
         },
       });
 
+      if (response.status === 429) {
+        noteRateLimit(path, response);
+      }
+
       return { ok: response.ok, status: response.status, response };
     },
-    [logDebug],
+    [isRateLimited, logDebug, noteRateLimit],
   );
 
   const logAvailableDevices = useCallback(
-    async (contextLabel: string) => {
-      const { ok, status, response } = await spotifyGet("/me/player/devices");
-      if (!ok || !response) {
-        logDebug(`${contextLabel}: could not read devices (${status}).`);
-        return [] as SpotifyAvailableDevice[];
+    async (contextLabel: string, options: { force?: boolean } = {}) => {
+      const cached = availableDevicesCacheRef.current;
+      const cacheAgeMs = cached ? Date.now() - cached.fetchedAt : Number.POSITIVE_INFINITY;
+      if (cached && !options.force && cacheAgeMs < DEVICE_CACHE_TTL_MS) {
+        logDebug(`${contextLabel}: using cached devices=${cached.devices.length}.`);
+        setAvailableDevices(cached.devices);
+        return cached.devices;
       }
 
-      try {
-        const payload = (await response.json()) as {
-          devices?: Array<{
-            id?: string;
-            is_active?: boolean;
-            type?: string;
-            name?: string;
-            is_restricted?: boolean;
-          }>;
-        };
-        const devices = (payload.devices ?? [])
-          .filter((device): device is { id: string; is_active?: boolean; type?: string; name?: string; is_restricted?: boolean } =>
-            Boolean(device.id),
-          )
-          .filter((device) => !device.is_restricted)
-          .map((device) => ({
-            id: device.id,
-            isActive: Boolean(device.is_active),
-            type: device.type ?? "unknown",
-            name: device.name ?? "unknown",
-          }));
-        const summary = devices
-          .slice(0, 4)
-          .map((device) => `${device.id}:${device.isActive ? "active" : "idle"}:${device.type}:${device.name}`)
-          .join(", ");
-        logDebug(`${contextLabel}: devices=${devices.length}${summary ? ` [${summary}]` : ""}`);
-        setAvailableDevices(devices);
-        return devices;
-      } catch {
-        logDebug(`${contextLabel}: devices response parse failed.`);
-        return [] as SpotifyAvailableDevice[];
+      if (availableDevicesInFlightRef.current) {
+        logDebug(`${contextLabel}: waiting for devices request already in flight.`);
+        return availableDevicesInFlightRef.current;
       }
+
+      const run = async () => {
+        const { ok, status, response } = await spotifyGet("/me/player/devices");
+        if (!ok || !response) {
+          logDebug(`${contextLabel}: could not read devices (${status}).`);
+          if (availableDevicesCacheRef.current) {
+            return availableDevicesCacheRef.current.devices;
+          }
+          return [] as SpotifyAvailableDevice[];
+        }
+
+        try {
+          const payload = (await response.json()) as {
+            devices?: Array<{
+              id?: string;
+              is_active?: boolean;
+              type?: string;
+              name?: string;
+              is_restricted?: boolean;
+            }>;
+          };
+          const devices = (payload.devices ?? [])
+            .filter((device): device is { id: string; is_active?: boolean; type?: string; name?: string; is_restricted?: boolean } =>
+              Boolean(device.id),
+            )
+            .filter((device) => !device.is_restricted)
+            .map((device) => ({
+              id: device.id,
+              isActive: Boolean(device.is_active),
+              type: device.type ?? "unknown",
+              name: device.name ?? "unknown",
+            }));
+          const summary = devices
+            .slice(0, 4)
+            .map((device) => `${device.id}:${device.isActive ? "active" : "idle"}:${device.type}:${device.name}`)
+            .join(", ");
+          logDebug(`${contextLabel}: devices=${devices.length}${summary ? ` [${summary}]` : ""}`);
+          availableDevicesCacheRef.current = { devices, fetchedAt: Date.now() };
+          setAvailableDevices(devices);
+          return devices;
+        } catch {
+          logDebug(`${contextLabel}: devices response parse failed.`);
+          if (availableDevicesCacheRef.current) {
+            return availableDevicesCacheRef.current.devices;
+          }
+          return [] as SpotifyAvailableDevice[];
+        }
+      };
+
+      availableDevicesInFlightRef.current = run().finally(() => {
+        availableDevicesInFlightRef.current = null;
+      });
+
+      return availableDevicesInFlightRef.current;
     },
     [logDebug, spotifyGet],
   );
@@ -742,7 +844,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           const detail = await readSpotifyErrorDetail(response);
           if (status === 404) {
             logDebug(`activateDevice: device missing (${status})${detail ? ` ${detail}` : ""}`);
-            await logAvailableDevices("activateDevice 404");
+            await logAvailableDevices("activateDevice 404", { force: true });
             if (attempt < 2) {
               await sleep(450);
               continue;
@@ -830,7 +932,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           setError(`${baseMessage}${detail ? ` ${detail}` : ""}`);
           logDebug(`playTrack: attempt ${attemptNumber} failed (${status})${detail ? ` ${detail}` : ""}`);
           if (status === 404) {
-            await logAvailableDevices("playTrack 404");
+            await logAvailableDevices("playTrack 404", { force: true });
           }
           return { ok: false, status };
         };
@@ -885,7 +987,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
   );
 
   const refreshDevices = useCallback(async () => {
-    await logAvailableDevices("manual refresh");
+    await logAvailableDevices("manual refresh", { force: true });
   }, [logAvailableDevices]);
 
   const pause = useCallback(async () => {
@@ -911,7 +1013,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       logDebug(`pause: failed (${status})${detail ? ` ${detail}` : ""}`);
       if (status === 404) {
         logDebug("pause: device not found; treating as non-fatal.");
-        await logAvailableDevices("pause 404");
+        await logAvailableDevices("pause 404", { force: true });
         setError(null);
       }
       return;
