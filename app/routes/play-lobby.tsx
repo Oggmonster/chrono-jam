@@ -82,12 +82,12 @@ export default function PlayLobby({ params }: Route.ComponentProps) {
         <div className="flex flex-col items-center gap-3">
           <Badge variant="info">Player</Badge>
           <GameTitle className="text-2xl md:text-3xl">{running ? `Live: ${phaseLabel(room.state.phase)}` : `Waiting for host${dots}`}</GameTitle>
-          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+          <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-sm text-muted-foreground">
             <span>
               Room <span className="font-mono text-lg font-bold text-[hsl(var(--primary))]">{roomId}</span>
             </span>
             <span className="h-1 w-1 rounded-full bg-muted-foreground" />
-            <span>{room.state.playlistIds.join(", ")}</span>
+            <span className="max-w-full truncate">{room.state.playlistIds.join(", ")}</span>
             <span className="h-1 w-1 rounded-full bg-muted-foreground" />
             <span>{room.state.gameSongCount} songs</span>
           </div>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from "react";
 import type { Route } from "./+types/play-game";
 import { Link } from "react-router";
-import { CheckCircle2, Crown, Home, Music, Quote, Star, TrendingUp, Trophy, XCircle } from "lucide-react";
+import { CheckCircle2, Crown, Disc3, Home, Music, Quote, Sparkles, Star, TrendingUp, Trophy, XCircle } from "lucide-react";
 
 import { CatMascot, Equalizer, GameCard, GameLayout, TimerBar } from "~/components/game/game-layout";
 import { Badge } from "~/components/ui/badge";
@@ -546,21 +546,30 @@ export default function PlayGame({ params }: Route.ComponentProps) {
   ];
   const intermissionCompactView = intermissionOpen;
   const layoutWidthClass = room.state.phase === "REVEAL" || intermissionCompactView || finishedGame ? "max-w-lg" : "max-w-3xl";
+  const phaseMoodText =
+    room.state.phase === "LISTEN"
+      ? "Listen close"
+      : room.state.phase === "REVEAL"
+        ? "Answer drop"
+        : "Quick reset";
   const winnerScore = leaderboard[0]?.score ?? currentScore;
   const songsPlayed = room.state.rounds;
 
   return (
     <GameLayout className={`mx-auto ${layoutWidthClass}`}>
-      <div className="animate-slide-up flex flex-col gap-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+      <div className="animate-slide-up flex min-w-0 flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge variant="listening">Round {room.state.roundIndex + 1}</Badge>
-            <Badge variant="default">
+            <Badge variant="default" className="max-w-full truncate">
               {playerSession ? `Score ${currentScore} · ${playerSession.name}` : `Score ${currentScore}`}
             </Badge>
           </div>
-          <Badge variant={finishedGame ? "danger" : room.state.phase === "LISTEN" ? "warning" : room.state.phase === "REVEAL" ? "success" : "warning"}>
-            {finishedGame ? "Final" : phaseLabel(room.state.phase)}
+          <Badge
+            variant={finishedGame ? "danger" : room.state.phase === "LISTEN" ? "warning" : room.state.phase === "REVEAL" ? "success" : "warning"}
+            className="shrink-0"
+          >
+            {finishedGame ? "Final" : phaseMoodText}
           </Badge>
         </div>
 
@@ -686,23 +695,29 @@ export default function PlayGame({ params }: Route.ComponentProps) {
           </>
         ) : room.state.phase === "REVEAL" ? (
           <>
-            <GameCard className="relative overflow-hidden border-accent/30 p-6">
+            <GameCard className="album-glow reveal-spotlight relative overflow-hidden border-accent/30 p-4 sm:p-6">
               <div className="absolute inset-x-0 top-0 h-1 bg-[hsl(var(--accent))]" />
-              <div className="flex flex-col gap-4">
+              <div className="relative z-10 flex flex-col gap-4">
                 {room.round.coverUrl ? (
-                  <img
-                    src={room.round.coverUrl}
-                    alt={`${room.round.title} cover art`}
-                    className="h-72 w-full rounded-xl border border-border object-cover md:h-80"
-                    loading="lazy"
-                  />
+                  <div className="relative mx-auto aspect-square w-full max-w-[19rem]">
+                    <div className="absolute inset-3 animate-record-spin rounded-full bg-[hsl(var(--foreground)/0.88)] shadow-xl shadow-foreground/20" />
+                    <img
+                      src={room.round.coverUrl}
+                      alt={`${room.round.title} cover art`}
+                      className="relative h-full w-full rounded-2xl border-4 border-white object-cover shadow-xl shadow-foreground/15"
+                      loading="lazy"
+                    />
+                    <div className="absolute -right-2 -top-2 flex h-12 w-12 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-white shadow-lg shadow-[hsl(var(--primary)/0.25)]">
+                      <Sparkles className="h-6 w-6" />
+                    </div>
+                  </div>
                 ) : (
-                  <div className="flex h-72 w-full items-center justify-center rounded-xl bg-accent/10 md:h-80">
+                  <div className="mx-auto flex aspect-square w-full max-w-[19rem] items-center justify-center rounded-2xl bg-accent/10">
                     <Music className="h-20 w-20 text-[hsl(var(--accent))]" />
                   </div>
                 )}
-                <div className="text-center">
-                  <p className="text-2xl font-bold text-card-foreground">{room.round.title}</p>
+                <div className="min-w-0 text-center">
+                  <p className="text-balance text-2xl font-bold text-card-foreground">{room.round.title}</p>
                   <p className="text-base font-semibold text-muted-foreground">{room.round.artist}</p>
                   <p className="mt-1 text-sm text-muted-foreground">Released in {room.round.year}</p>
                 </div>
@@ -723,9 +738,9 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                   {revealRows.map((entry) => (
                     <div
                       key={entry.id}
-                      className={`flex items-center gap-3 rounded-xl border p-3 transition-all ${
+                      className={`animate-score-pop flex items-center gap-3 rounded-xl border p-3 transition-all ${
                         entry.correct
-                          ? "border-[hsl(155_65%_40%/0.25)] bg-[hsl(155_65%_40%/0.08)]"
+                          ? "border-[hsl(155_65%_40%/0.28)] bg-[hsl(155_65%_40%/0.1)] shadow-sm shadow-[hsl(155_65%_40%/0.12)]"
                           : "border-[hsl(var(--destructive)/0.25)] bg-[hsl(var(--destructive)/0.08)]"
                       }`}
                     >
@@ -738,7 +753,7 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                         {entry.label}
                       </span>
                       <span
-                        className={`font-mono text-sm font-bold ${
+                        className={`rounded-full px-3 py-1 font-mono text-sm font-bold ${
                           entry.correct ? "text-[#1f8f3f]" : "text-[hsl(var(--destructive))]"
                         }`}
                       >
@@ -754,7 +769,7 @@ export default function PlayGame({ params }: Route.ComponentProps) {
               <p className="mb-3 text-sm font-bold text-card-foreground">Your Scoring</p>
               {playerBreakdown ? (
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2 rounded-xl border border-[hsl(155_65%_40%/0.25)] bg-[hsl(155_65%_40%/0.08)] px-4 py-2">
+                  <div className="animate-score-pop flex items-center gap-2 rounded-xl border border-[hsl(155_65%_40%/0.25)] bg-[hsl(155_65%_40%/0.08)] px-4 py-2">
                     <TrendingUp className="h-4 w-4 text-[#1f8f3f]" />
                     <span className="text-sm font-bold text-[#1f8f3f]">+{playerBreakdown.points.total}</span>
                   </div>
@@ -768,26 +783,26 @@ export default function PlayGame({ params }: Route.ComponentProps) {
             </GameCard>
           </>
         ) : intermissionCompactView ? (
-          <Card>
-            <CardContent className="space-y-6 p-8 text-center">
-              <div className="flex flex-col items-center gap-6">
+          <Card className="overflow-hidden">
+            <CardContent className="space-y-5 p-4 text-center sm:p-6">
+              <div className="flex min-w-0 flex-col items-center gap-5">
                 <div>
                   <p className="text-xl font-bold text-card-foreground">Intermission</p>
-                  <p className="text-sm text-muted-foreground">Quick vibe check before the next song</p>
+                  <p className="text-balance text-sm text-muted-foreground">Quick vibe check before the next song</p>
                 </div>
 
                 <div className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] p-3 text-left">
                   <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Song Revealed</p>
-                  <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-[9rem_1fr] sm:items-center">
                     {room.round.coverUrl ? (
                       <img
                         src={room.round.coverUrl}
                         alt={`${room.round.title} cover art`}
-                        className="h-60 w-full rounded-lg border border-border object-cover"
+                        className="aspect-square w-full rounded-lg border border-border object-cover sm:w-36"
                         loading="lazy"
                       />
                     ) : (
-                      <div className="flex h-60 w-full items-center justify-center rounded-lg border border-border bg-muted/60">
+                      <div className="flex aspect-square w-full items-center justify-center rounded-lg border border-border bg-muted/60 sm:w-36">
                         <Music className="h-16 w-16 text-muted-foreground" />
                       </div>
                     )}
@@ -804,18 +819,17 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                   <div className="relative">
                     <Quote className="absolute -left-0.5 -top-0.5 h-4 w-4 text-[hsl(var(--primary)/0.4)]" />
                     <Quote className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rotate-180 text-[hsl(var(--primary)/0.4)]" />
-                    <p className="pl-5 pr-5 text-sm italic leading-relaxed text-card-foreground">
+                    <p className="text-balance pl-5 pr-5 text-sm italic leading-relaxed text-card-foreground">
                       {intermissionQuote}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-col items-center gap-2">
-                  <CatMascot variant="chill" size="lg" className="animate-float" />
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Cat Wisdom</p>
-                </div>
-
-                <div className="flex items-center justify-center">
+                <div className="flex w-full items-center justify-center gap-5">
+                  <div className="flex flex-col items-center gap-2">
+                    <CatMascot variant="chill" size="md" className="animate-float" />
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Cat Wisdom</p>
+                  </div>
                   <div className="flex h-20 w-20 items-center justify-center rounded-full border-4 border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.05)]">
                     <span className="animate-count-pulse font-mono text-3xl font-bold text-[hsl(var(--primary))]">
                       {remainingSeconds}
@@ -826,12 +840,12 @@ export default function PlayGame({ params }: Route.ComponentProps) {
             </CardContent>
           </Card>
         ) : (
-          <Card>
-            <CardContent className="space-y-4 pt-4">
+          <Card className="overflow-hidden">
+            <CardContent className="space-y-4 p-4 sm:p-5">
               <div
                 className={
                   room.state.phase === "LISTEN"
-                    ? "rounded-2xl border border-[hsl(var(--input))] bg-[hsl(var(--secondary)/0.35)] p-4 text-card-foreground"
+                    ? "listening-booth rounded-2xl border border-[hsl(var(--input))] bg-[hsl(var(--secondary)/0.35)] p-4 text-card-foreground"
                     : "rounded-2xl border-2 border-[#2f4eb8] bg-[#eef4ff] p-4 text-[#1f1f55]"
                 }
                 role="status"
@@ -846,18 +860,19 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                     </p>
                   </>
                 ) : (
-                  <div className="flex items-center gap-3">
+                  <div className="relative z-10 flex min-w-0 items-center gap-3">
                     <CatMascot variant="thinking" size="sm" className="animate-wiggle" />
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <Equalizer />
                         <span className="text-sm font-semibold text-card-foreground">Now Listening...</span>
                       </div>
                       <p className="text-sm text-muted-foreground">Answer hidden until reveal</p>
-                      <p className="text-xs text-muted-foreground">
-                        Pick one autocomplete option per field. Your latest selection is your live guess.
+                      <p className="text-pretty text-xs text-muted-foreground">
+                        Pick one option per field. Your latest selection is live.
                       </p>
                     </div>
+                    <Disc3 className="ml-auto hidden h-10 w-10 shrink-0 animate-record-spin text-[hsl(var(--foreground)/0.18)] sm:block" />
                   </div>
                 )}
               </div>
@@ -1117,10 +1132,10 @@ export default function PlayGame({ params }: Route.ComponentProps) {
 
             <div className="rounded-2xl border border-[hsl(var(--input))] bg-[hsl(var(--secondary)/0.35)] p-4">
               <p className="text-sm font-bold text-card-foreground">Quick rules</p>
-              <p className="mt-1 text-xs font-semibold text-muted-foreground">
+              <p className="mt-1 text-pretty text-xs font-semibold text-muted-foreground">
                 You can change either answer until the timer ends. Only highlighted selections count.
               </p>
-              <p className="mt-1 text-xs font-semibold text-muted-foreground">
+              <p className="mt-1 text-pretty text-xs font-semibold text-muted-foreground">
                 Score 1 point for the correct song title and 1 point for the correct artist.
               </p>
             </div>

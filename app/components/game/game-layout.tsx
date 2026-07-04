@@ -62,7 +62,7 @@ export function GameLayout({
   className?: string;
 }) {
   return (
-    <main className="relative min-h-dvh overflow-hidden bg-background px-4 py-6 md:py-10">
+    <main className="relative min-h-dvh w-full max-w-full overflow-x-hidden bg-background px-4 py-6 md:py-10">
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <FloatingNote className="top-[8%] left-[5%]" delay="0s" color="rgba(226, 102, 89, 0.28)" size={20} />
         <FloatingNote className="top-[45%] left-[3%]" delay="1.2s" color="rgba(31, 38, 64, 0.86)" size={16} />
@@ -96,7 +96,7 @@ export function GameLayout({
         <DoubleNote className="top-[60%] left-[6%]" delay="2.1s" color="rgba(31, 38, 64, 0.84)" size={15} />
       </div>
 
-      <div className={cn("relative z-10 mx-auto w-full", className)}>{children}</div>
+      <div className={cn("relative z-10 mx-auto w-full max-w-full min-w-0", className)}>{children}</div>
     </main>
   );
 }
@@ -110,7 +110,7 @@ export function GameCard({
   return (
     <section
       className={cn(
-        "rounded-2xl border border-border bg-card text-card-foreground shadow-lg shadow-foreground/5",
+        "max-w-full rounded-2xl border border-border bg-card text-card-foreground shadow-lg shadow-foreground/5",
         glow && "animate-pulse-glow",
         className,
       )}
@@ -213,7 +213,13 @@ export function CatMascot({
   };
 
   return (
-    <div className={cn("overflow-hidden rounded-2xl bg-[#d9ecfb]", sizeClass[size], className)}>
+    <div
+      className={cn(
+        "cat-mascot-frame overflow-hidden rounded-[32%_28%_36%_24%] bg-[#d9ecfb] shadow-md shadow-foreground/10 ring-4 ring-white/70",
+        sizeClass[size],
+        className,
+      )}
+    >
       <img src={imageByVariant[variant]} alt="ChronoJam cat mascot" className="h-full w-full object-cover" />
     </div>
   );

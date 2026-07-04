@@ -92,7 +92,7 @@ export default function PlayJoin() {
                 }}
                 placeholder="e.g. 6095"
                 maxLength={8}
-                className="h-14 text-center font-mono text-2xl font-bold tracking-[0.3em]"
+                className="h-14 text-center font-mono text-xl font-bold tracking-[0.18em] sm:text-2xl sm:tracking-[0.3em]"
               />
             </label>
 
