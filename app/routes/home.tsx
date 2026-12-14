@@ -1,79 +1,65 @@
+import type { CSSProperties } from "react";
 import type { Route } from "./+types/home";
 import { Link } from "react-router";
 
-import { CatMascot, GameCard, GameLayout, GameSubtitle, GameTitle } from "~/components/game/game-layout";
+import { CatMascot, GameLayout } from "~/components/game/game-layout";
+import { VinylTimer } from "~/components/game/vinyl";
+import { Button } from "~/components/ui/button";
 
 export function meta({}: Route.MetaArgs) {
   return [
     { title: "ChronoJam" },
     {
       name: "description",
-      content: "Host and player portals for ChronoJam.",
+      content: "The music quiz for your living room. Hear a song, name it before the record runs out.",
     },
   ];
 }
 
+function BrandWord({ word, offset, className }: { word: string; offset: number; className?: string }) {
+  return (
+    <span className={className} aria-hidden="true">
+      {[...word].map((letter, index) => (
+        <span key={index} className="brand-letter" style={{ "--i": index + offset } as CSSProperties}>
+          {letter}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export default function Home() {
   return (
-    <GameLayout className="max-w-lg">
-      <div className="animate-slide-up flex flex-col items-center gap-8 pt-6 md:pt-10">
-        <div className="flex flex-col items-center gap-5">
-          <div className="home-brand-lockup relative inline-flex items-start justify-center px-2">
-            <GameTitle className="home-brand-title relative z-10">
-              <span className="home-brand-chrono">Chrono</span>
-              <span className="home-brand-jam">Jam</span>
-            </GameTitle>
-          </div>
-          <GameSubtitle>Guess the song and name the artist. Play with friends!</GameSubtitle>
+    <GameLayout className="max-w-5xl">
+      <div className="grid min-h-[calc(100dvh-2.5rem)] content-center items-center gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-14">
+        <div className="flex flex-col items-center gap-6 text-center lg:items-start lg:self-end lg:text-left">
+          <h1 className="brand" aria-label="ChronoJam">
+            <BrandWord word="Chrono" offset={0} className="block" />
+            <BrandWord word="Jam" offset={6} className="brand-jam block" />
+          </h1>
+          <p className="max-w-sm text-balance text-xl font-semibold leading-snug lg:text-2xl">
+            Hear a song. Name it before the record runs out.
+          </p>
         </div>
 
-        <div className="flex w-full flex-col gap-4">
-          <GameCard className="p-6">
-            <div className="flex items-start gap-4">
-              <CatMascot
-                variant="chill"
-                size="sm"
-                className="h-16 w-16 shrink-0 rounded-xl border border-border shadow-md shadow-[hsl(var(--foreground)/0.08)]"
-              />
-              <div className="flex-1">
-                <h2 className="text-lg font-bold text-card-foreground">Host a Game</h2>
-                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  Set up a room, pick a playlist, and control the game. Requires Spotify Premium.
-                </p>
-                <Link
-                  to="/host/lobby"
-                  className="mt-4 inline-flex h-11 items-center justify-center rounded-md bg-[hsl(var(--primary))] px-8 text-sm font-bold text-white shadow-md shadow-[hsl(var(--primary)/0.2)] transition-colors hover:bg-[hsl(var(--primary)/0.9)]"
-                >
-                  Open Host Lobby
-                </Link>
-              </div>
-            </div>
-          </GameCard>
-
-          <GameCard className="p-6">
-            <div className="flex items-start gap-4">
-              <CatMascot
-                variant="default"
-                size="sm"
-                className="h-16 w-16 shrink-0 rounded-xl border border-border shadow-md shadow-[hsl(var(--foreground)/0.08)]"
-              />
-              <div className="flex-1">
-                <h2 className="text-lg font-bold text-card-foreground">Join a Room</h2>
-                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  Enter the room code from your host and start guessing songs in real time.
-                </p>
-                <Link
-                  to="/play/join"
-                  className="mt-4 inline-flex h-11 items-center justify-center rounded-md bg-[hsl(var(--accent))] px-8 text-sm font-bold text-white shadow-md shadow-[hsl(var(--accent)/0.2)] transition-colors hover:bg-[hsl(var(--accent)/0.9)]"
-                >
-                  Join as Player
-                </Link>
-              </div>
-            </div>
-          </GameCard>
+        <div className="relative order-first mx-auto w-[min(62vw,34dvh)] lg:order-none lg:row-span-2 lg:w-full lg:max-w-md" aria-hidden="true">
+          <VinylTimer progress={64} seconds={29} playing className="w-full" />
+          <CatMascot variant="celebrate" className="animate-bob absolute -bottom-[6%] -left-[16%] h-[52%]" />
         </div>
 
-        <p className="text-center text-xs text-muted-foreground">Best played on a big screen with friends around</p>
+        <div className="flex w-full max-w-md flex-col gap-4 justify-self-center lg:self-start lg:justify-self-start">
+          <Button asChild size="xl">
+            <Link to="/play/join" viewTransition>
+              Join a game
+            </Link>
+          </Button>
+          <Button asChild size="xl" variant="accent">
+            <Link to="/host/lobby" viewTransition>
+              Host a game
+            </Link>
+          </Button>
+          <p className="text-center font-medium lg:text-left">Hosting needs Spotify Premium. Joining is free.</p>
+        </div>
       </div>
     </GameLayout>
   );

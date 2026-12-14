@@ -19,7 +19,7 @@ export const links: Route.LinksFunction = () => [
   },
   {
     rel: "stylesheet",
-    href: "https://fonts.googleapis.com/css2?family=Bungee&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap",
+    href: "https://fonts.googleapis.com/css2?family=Bungee&family=Familjen+Grotesk:wght@400;500;600;700&display=swap",
   },
 ];
 
@@ -28,7 +28,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <html lang="en">
       <head>
         <meta charSet="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#8edcec" />
         <Meta />
         <Links />
       </head>
@@ -62,12 +63,17 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   }
 
   return (
-    <main className="jam-page">
-      <section className="jam-stage">
-        <h1 className="jam-error-title">{message}</h1>
-        <p>{details}</p>
+    <main className="scene" data-scene="miss">
+      <div className="scene-grooves" aria-hidden="true" />
+      <section className="mx-auto flex max-w-lg flex-col items-center gap-4 pt-16 text-center">
+        <img src="/images/cat-thinking.webp" alt="" className="h-40" />
+        <h1 className="font-display text-5xl">{message}</h1>
+        <p className="text-lg font-medium">{details}</p>
+        <a href="/" className="text-lg font-bold underline">
+          Back to the start
+        </a>
         {stack ? (
-          <pre className="jam-error-stack">
+          <pre className="w-full overflow-x-auto rounded-2xl bg-white p-4 text-left text-xs">
             <code>{stack}</code>
           </pre>
         ) : null}

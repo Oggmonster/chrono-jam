@@ -1,9 +1,9 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { Route } from "./+types/play-join";
-import { Link, useNavigate } from "react-router";
-import { ArrowLeft, LogIn } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { ArrowLeft, Loader2 } from "lucide-react";
 
-import { CatMascot, GameCard, GameLayout, GameSubtitle, GameTitle } from "~/components/game/game-layout";
+import { CatMascot, GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { createPlayerId, getPlayerSession, savePlayerSession } from "~/lib/player-session";
@@ -13,12 +13,24 @@ export function meta({}: Route.MetaArgs) {
   return [{ title: "ChronoJam | Join" }];
 }
 
+const lastNameKey = "chronojam:player-name";
+
 export default function PlayJoin() {
   const navigate = useNavigate();
-  const [roomCode, setRoomCode] = useState("");
+  const [searchParams] = useSearchParams();
+  const invitedRoom = normalizeRoomCode(searchParams.get("room") ?? "");
+  const [roomCode, setRoomCode] = useState(invitedRoom);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
   const [playerName, setPlayerName] = useState("");
   const [joinError, setJoinError] = useState("");
   const [joining, setJoining] = useState(false);
+
+  useEffect(() => {
+    setPlayerName((current) => current || (window.localStorage.getItem(lastNameKey) ?? ""));
+    if (invitedRoom) {
+      nameInputRef.current?.focus();
+    }
+  }, [invitedRoom]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -53,7 +65,7 @@ export default function PlayJoin() {
         const running = room.lifecycle === "running";
         const allowedPlayerIds = Array.isArray(room.allowedPlayerIds) ? room.allowedPlayerIds : [];
         if (running && !allowedPlayerIds.includes(candidateId)) {
-          setJoinError("Game already started. New players cannot join this round.");
+          setJoinError("That game is already running. Hop in when the next one starts.");
           return;
         }
       }
@@ -68,65 +80,71 @@ export default function PlayJoin() {
       name: trimmedName,
     });
 
-    navigate(`/play/lobby/${normalized}`);
+    window.localStorage.setItem(lastNameKey, trimmedName);
+    navigate(`/play/lobby/${normalized}`, { viewTransition: true });
   };
 
   return (
-    <GameLayout className="mx-auto max-w-md">
-      <div className="animate-slide-up flex flex-col items-center gap-6">
-        <CatMascot variant="thinking" size="md" className="animate-wiggle" />
-        <div className="flex flex-col items-center gap-2">
-          <GameTitle className="text-2xl md:text-3xl">Join a Room</GameTitle>
-          <GameSubtitle>Enter the code shown on the host screen</GameSubtitle>
-        </div>
+    <GameLayout className="max-w-md">
+      <div className="flex flex-col items-center pt-2">
+        <GameTitle className="animate-pop">Who's playing?</GameTitle>
+        <CatMascot variant="thinking" className="relative z-0 -mb-3 mt-4 h-40" />
 
-        <GameCard className="w-full p-6">
-          <form className="flex flex-col gap-5" onSubmit={submit}>
-            <label className="flex flex-col gap-2 text-sm font-semibold text-card-foreground">
-              Room Code
+        <GameCard className="animate-slide-up relative z-10 w-full p-5">
+          <form className="flex flex-col gap-4" onSubmit={submit}>
+            <label className="flex flex-col gap-1 text-lg font-bold">
+              Room code
               <Input
                 value={roomCode}
                 onChange={(event) => {
                   setRoomCode(event.target.value.toUpperCase());
                   setJoinError("");
                 }}
-                placeholder="e.g. 6095"
+                placeholder="1234"
                 maxLength={8}
-                className="h-14 text-center font-mono text-xl font-bold tracking-[0.18em] sm:text-2xl sm:tracking-[0.3em]"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                className="h-20 text-center font-display text-5xl font-normal tracking-wide placeholder:font-normal placeholder:text-ink/20"
               />
             </label>
 
-            <label className="flex flex-col gap-2 text-sm font-semibold text-card-foreground">
-              Your Name
+            <label className="flex flex-col gap-1 text-lg font-bold">
+              Your name
               <Input
+                ref={nameInputRef}
                 value={playerName}
                 onChange={(event) => {
                   setPlayerName(event.target.value);
                   setJoinError("");
                 }}
-                placeholder="e.g. Alex"
+                placeholder="Alex"
                 maxLength={20}
-                className="h-12"
+                autoComplete="given-name"
+                enterKeyHint="go"
+                className="h-14 text-xl"
               />
             </label>
 
-            {joinError ? <p className="text-sm font-semibold text-[hsl(var(--destructive))]">{joinError}</p> : null}
+            {joinError ? (
+              <p role="alert" className="animate-shake font-semibold text-destructive">
+                {joinError}
+              </p>
+            ) : null}
 
-            <div className="flex gap-3 pt-2">
-              <Button type="submit" size="lg" className="h-12 flex-1" disabled={!playerName.trim() || joining}>
-                <LogIn className="h-4 w-4" />
-                Join Lobby
-              </Button>
-              <Button asChild variant="outline" size="lg" className="h-12">
-                <Link to="/">
-                  <ArrowLeft className="h-4 w-4" />
-                </Link>
-              </Button>
-            </div>
+            <Button type="submit" size="xl" className="mt-1" disabled={!roomCode.trim() || !playerName.trim() || joining}>
+              {joining ? <Loader2 className="h-7 w-7 animate-spin" aria-label="Joining" /> : "Let's go"}
+            </Button>
           </form>
         </GameCard>
+
+        <Button asChild variant="ghost" className="mt-5">
+          <Link to="/" viewTransition>
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+            Back
+          </Link>
+        </Button>
       </div>
     </GameLayout>
   );
 }
-

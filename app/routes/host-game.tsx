@@ -1,498 +1,282 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { Route } from "./+types/host-game";
-import { Link } from "react-router";
-import { FastForward, Home, Music, Radio } from "lucide-react";
+import { Link, useNavigate } from "react-router";
+import { ArrowLeft, FastForward, Home, RotateCcw, Volume2 } from "lucide-react";
 
-import { CatMascot, Equalizer, GameCard, GameLayout, TimerBar } from "~/components/game/game-layout";
+import {
+  CatMascot,
+  Equalizer,
+  GameCard,
+  GameLayout,
+  GameTitle,
+  RoundSting,
+  type Scene,
+} from "~/components/game/game-layout";
+import { Podium, SetList, Standings } from "~/components/game/standings";
+import { AlbumSleeve, VinylTimer } from "~/components/game/vinyl";
+import { useHostAudio } from "~/components/host/host-audio";
+import { AudioRescue, SoundPanel } from "~/components/host/sound-panel";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { phaseDurations, phaseLabel, useRoomState } from "~/lib/game-engine";
-import { useSpotifyHostPlayer } from "~/lib/spotify-host";
-import {
-  clearStoredSpotifyToken,
-  getStoredSpotifyTokenStatus,
-  storeSpotifyToken,
-} from "~/lib/spotify-token";
+import { phaseDurations, useRoomState } from "~/lib/game-engine";
+import { buildLeaderboard } from "~/lib/leaderboard";
 
 export function meta({}: Route.MetaArgs) {
   return [{ title: "ChronoJam | Host Game" }];
 }
 
 const FINAL_STANDINGS_ANTHEM_URI = "spotify:track:6GxhckZeqoWNF9n9XS91HS";
-const SPOTIFY_DEVICE_REFRESH_MS = 60_000;
 const SPOTIFY_PLAY_RETRY_MS = 5_000;
+const HURRY_SECONDS = 10;
 
 export default function HostGame({ params }: Route.ComponentProps) {
   const roomId = params.roomId;
+  const navigate = useNavigate();
   const room = useRoomState(roomId, "host");
+  const { state, round, remainingMs, controls } = room;
+  const { playTrack, stopGameMusic } = useHostAudio();
+  const autoPlayedRef = useRef("");
+  const wasPlayingRef = useRef(false);
 
-  const [token, setToken] = useState("");
-  const [tokenStatus, setTokenStatus] = useState("");
-  const [interactionUnlocked, setInteractionUnlocked] = useState(false);
-  const spotify = useSpotifyHostPlayer(token);
-  const {
-    ready: spotifyReady,
-    connected: spotifyConnected,
-    deviceId: spotifyDeviceId,
-    error: spotifyError,
-    debugMessages: spotifyDebugMessages,
-    availableDevices: spotifyAvailableDevices,
-    preferredDeviceId: spotifyPreferredDeviceId,
-    initialize: initializeSpotify,
-    playTrack: playSpotifyTrack,
-    pause: pauseSpotify,
-    refreshDevices: refreshSpotifyDevices,
-    setPreferredDeviceId: setSpotifyPreferredDeviceId,
-  } = spotify;
-  const autoPlayedRef = useRef<string>("");
-  const autoInitTokenRef = useRef<string>("");
-  const interactionUnlockedRef = useRef(false);
+  const running = state.lifecycle === "running";
+  const finished = state.lifecycle === "finished";
+  const listening = running && state.phase === "LISTEN";
+
+  // One song to keep playing right now: the round's track, or the anthem once the game is over.
+  const target = useMemo(() => {
+    if (finished) {
+      return { key: `finished:${roomId}:${state.roundIndex}`, uri: FINAL_STANDINGS_ANTHEM_URI, startMs: 0 };
+    }
+    if (listening) {
+      return {
+        key: `${state.roundIndex}:${round.id}:${state.phaseStartedAt}`,
+        uri: round.spotifyUri,
+        startMs: round.startMs,
+      };
+    }
+    return null;
+  }, [finished, listening, roomId, round.id, round.spotifyUri, round.startMs, state.phaseStartedAt, state.roundIndex]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    if (!target) {
       return;
     }
 
-    const syncToken = () => {
-      const status = getStoredSpotifyTokenStatus(0);
-      if (status.expired && status.accessToken) {
-        clearStoredSpotifyToken();
-      }
-
-      if (status.missing || status.expired) {
-        setToken((current) => (current ? "" : current));
-        setTokenStatus("Missing or expired token. Reconnect Spotify or paste a valid access token.");
-        return;
-      }
-
-      setToken((current) => (current === status.accessToken ? current : status.accessToken));
-      setTokenStatus("Using token from local storage.");
-    };
-
-    syncToken();
-    const timer = window.setInterval(syncToken, 20_000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  useEffect(() => {
-    const trimmedToken = token.trim();
-    if (!trimmedToken) {
-      return;
-    }
-
-    if (spotifyConnected) {
-      return;
-    }
-
-    if (autoInitTokenRef.current === trimmedToken) {
-      return;
-    }
-
-    autoInitTokenRef.current = trimmedToken;
-    void initializeSpotify();
-  }, [initializeSpotify, spotifyConnected, token]);
-
-  useEffect(() => {
-    const unlockFromInteraction = () => {
-      if (interactionUnlockedRef.current) {
-        return;
-      }
-
-      interactionUnlockedRef.current = true;
-      setInteractionUnlocked(true);
-      void initializeSpotify();
-    };
-
-    window.addEventListener("pointerdown", unlockFromInteraction, { passive: true });
-    window.addEventListener("keydown", unlockFromInteraction);
-
-    return () => {
-      window.removeEventListener("pointerdown", unlockFromInteraction);
-      window.removeEventListener("keydown", unlockFromInteraction);
-    };
-  }, [initializeSpotify]);
-
-  useEffect(() => {
-    if (!token.trim()) {
-      return;
-    }
-
-    void refreshSpotifyDevices();
-    const timer = window.setInterval(() => {
-      void refreshSpotifyDevices();
-    }, SPOTIFY_DEVICE_REFRESH_MS);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [refreshSpotifyDevices, token]);
-
-  const progress = useMemo(() => {
-    if (room.state.lifecycle !== "running") {
-      return 0;
-    }
-
-    const total = phaseDurations[room.state.phase];
-    if (!total) {
-      return 0;
-    }
-
-    return Math.max(0, Math.min(100, Math.round((room.remainingMs / total) * 100)));
-  }, [room.remainingMs, room.state.lifecycle, room.state.phase]);
-
-  useEffect(() => {
-    if (room.state.lifecycle !== "running" || room.state.phase !== "LISTEN") {
-      return;
-    }
-
-    const autoplayKey = `${room.state.roundIndex}:${room.round.id}:${room.state.phaseStartedAt}`;
     let disposed = false;
     let nextAttemptAt = 0;
 
     const attemptPlay = async () => {
+      if (disposed || autoPlayedRef.current === target.key || Date.now() < nextAttemptAt) {
+        return;
+      }
+
+      const played = await playTrack(target.uri, target.startMs);
       if (disposed) {
         return;
       }
-
-      if (autoPlayedRef.current === autoplayKey) {
-        return;
-      }
-
-      if (Date.now() < nextAttemptAt) {
-        return;
-      }
-
-      const played = await playSpotifyTrack(room.round.spotifyUri, room.round.startMs);
       if (played) {
-        autoPlayedRef.current = autoplayKey;
+        autoPlayedRef.current = target.key;
       } else {
         nextAttemptAt = Date.now() + SPOTIFY_PLAY_RETRY_MS;
       }
     };
 
     void attemptPlay();
-    const retryTimer = window.setInterval(() => {
-      void attemptPlay();
-    }, 1_000);
-
+    const retryTimer = window.setInterval(() => void attemptPlay(), 1_000);
     return () => {
       disposed = true;
       window.clearInterval(retryTimer);
     };
-  }, [
-    room.round.id,
-    room.round.spotifyUri,
-    room.round.startMs,
-    room.state.lifecycle,
-    room.state.phase,
-    room.state.phaseStartedAt,
-    playSpotifyTrack,
-  ]);
+  }, [playTrack, target]);
+
+  // The room was reset to the lobby from elsewhere: follow it.
+  useEffect(() => {
+    if (running || finished) {
+      wasPlayingRef.current = true;
+    } else if (wasPlayingRef.current) {
+      wasPlayingRef.current = false;
+      stopGameMusic();
+      navigate(`/host/lobby/${roomId}`, { replace: true, viewTransition: true });
+    }
+  }, [finished, navigate, roomId, running, stopGameMusic]);
 
   useEffect(() => {
-    if (room.state.lifecycle !== "finished") {
-      return;
-    }
+    window.scrollTo({ top: 0 });
+  }, [state.phase, state.lifecycle]);
 
-    const autoplayKey = `finished:${roomId}:${room.state.roundIndex}`;
-    let disposed = false;
-    let nextAttemptAt = 0;
+  const leaderboard = useMemo(
+    () => buildLeaderboard(state.participants, state.scores),
+    [state.participants, state.scores],
+  );
+  const lockedInIds = useMemo(
+    () =>
+      new Set(
+        Object.values(state.guessSubmissions)
+          .filter((guess) => guess.roundId === round.id)
+          .map((guess) => guess.playerId),
+      ),
+    [round.id, state.guessSubmissions],
+  );
+  const gains = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.values(state.roundBreakdowns[round.id]?.players ?? {}).map((player) => [
+          player.playerId,
+          player.points.total,
+        ]),
+      ),
+    [round.id, state.roundBreakdowns],
+  );
 
-    const attemptPlay = async () => {
-      if (disposed) {
-        return;
-      }
+  const seconds = Math.ceil(remainingMs / 1000);
+  const progress = running ? (remainingMs / phaseDurations[state.phase]) * 100 : 0;
+  const urgent = listening && seconds <= HURRY_SECONDS;
+  const lockedInCount = leaderboard.filter((entry) => lockedInIds.has(entry.id)).length;
+  const isLastRound = state.roundIndex >= state.rounds.length - 1;
+  const scene: Scene = finished
+    ? "finale"
+    : listening
+      ? urgent
+        ? "hurry"
+        : "listen"
+      : state.phase === "REVEAL" && running
+        ? "reveal"
+        : "lobby";
 
-      if (autoPlayedRef.current === autoplayKey) {
-        return;
-      }
-
-      if (Date.now() < nextAttemptAt) {
-        return;
-      }
-
-      const played = await playSpotifyTrack(FINAL_STANDINGS_ANTHEM_URI, 0);
-      if (played) {
-        autoPlayedRef.current = autoplayKey;
-      } else {
-        nextAttemptAt = Date.now() + SPOTIFY_PLAY_RETRY_MS;
-      }
-    };
-
-    void attemptPlay();
-    const retryTimer = window.setInterval(() => {
-      void attemptPlay();
-    }, 1_000);
-
-    return () => {
-      disposed = true;
-      window.clearInterval(retryTimer);
-    };
-  }, [room.state.lifecycle, room.state.roundIndex, roomId, playSpotifyTrack]);
-
-  useEffect(() => {
-    if (room.state.lifecycle === "running" || room.state.lifecycle === "finished") {
-      return;
-    }
-
-    if (!spotifyConnected) {
-      return;
-    }
-
-    void pauseSpotify();
-  }, [pauseSpotify, room.state.lifecycle, spotifyConnected]);
-
-  const saveToken = () => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    storeSpotifyToken(token.trim(), 60 * 60);
-    setTokenStatus("Token saved manually.");
-  };
-
-  const remainingSeconds = Math.ceil(room.remainingMs / 1000);
-  const timerVariant: "default" | "warning" | "danger" =
-    room.state.phase !== "LISTEN"
-      ? "default"
-      : remainingSeconds <= 5
-        ? "danger"
-        : remainingSeconds <= 10
-          ? "warning"
-          : "default";
-  const leaderboard = [...room.state.participants]
-    .map((participant) => ({
-      ...participant,
-      points: room.state.scores[participant.id] ?? 0,
-    }))
-    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
-  const finishedGame = room.state.lifecycle === "finished";
-  const songsUsed = room.state.rounds;
+  if (finished) {
+    return (
+      <GameLayout scene={scene} className="max-w-2xl">
+        <AudioRescue />
+        <div className="flex flex-col gap-6">
+          <GameTitle className="animate-pop pt-2">That's a wrap!</GameTitle>
+          <Podium entries={leaderboard} />
+          <div className="flex flex-wrap justify-center gap-3">
+            <Button asChild variant="accent" size="lg">
+              <Link to={`/host/lobby/${roomId}`} viewTransition>
+                <RotateCcw className="h-5 w-5" aria-hidden="true" />
+                Play again
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="lg">
+              <Link to="/" viewTransition>
+                <Home className="h-5 w-5" aria-hidden="true" />
+                Home
+              </Link>
+            </Button>
+          </div>
+          <GameCard className="p-5">
+            <h2 className="mb-2 font-display text-2xl">Tonight's set list</h2>
+            <SetList rounds={state.rounds} />
+          </GameCard>
+        </div>
+      </GameLayout>
+    );
+  }
 
   return (
-    <GameLayout className="mx-auto max-w-3xl">
-      <div className="animate-slide-up flex flex-col gap-5">
-        <div className="flex items-center justify-between">
-          <Badge variant="warning">Host Control</Badge>
-          <div className="flex items-center gap-2">
-            <Badge variant="listening">
-              {`Round ${room.state.roundIndex + 1}/${room.state.rounds.length}`}
-            </Badge>
-            <Badge variant={room.state.phase === "LISTEN" ? "info" : room.state.phase === "REVEAL" ? "success" : "warning"}>
-              {phaseLabel(room.state.phase)}
-            </Badge>
-          </div>
-        </div>
+    <GameLayout scene={scene} className="max-w-6xl">
+      <AudioRescue />
+      {listening ? <RoundSting key={state.roundIndex} round={state.roundIndex + 1} total={state.rounds.length} /> : null}
 
-        <GameCard className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="font-bold text-card-foreground">Phase Timer</h3>
-            <span className="text-xs font-mono text-muted-foreground">{`Open '/play/game/${roomId}' to verify sync`}</span>
-          </div>
-          <TimerBar
-            key={`${room.state.phase}:${room.state.phaseStartedAt}`}
-            progress={progress}
-            seconds={remainingSeconds}
-            variant={timerVariant}
-          />
+      <div className="flex flex-col gap-5">
+        <header className="flex items-center justify-between gap-3">
+          <Badge className="text-base">
+            Song {state.roundIndex + 1} of {state.rounds.length}
+          </Badge>
+          <Badge className="text-base">Room {roomId}</Badge>
+        </header>
 
-          <div className="mt-4 rounded-xl border border-border bg-muted/40 p-4" role="status" aria-live="polite">
-            {room.state.lifecycle === "running" && room.state.phase === "LISTEN" ? (
-              <div className="flex items-center gap-3">
-                <CatMascot variant="thinking" size="sm" className="animate-wiggle" />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Equalizer />
-                    <span className="text-sm font-semibold text-card-foreground">Now Listening...</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">Song details hidden for fairness</p>
+        <div className="grid items-center gap-6 lg:grid-cols-[1.25fr_1fr] lg:gap-12">
+          <section className="flex flex-col items-center gap-4 lg:min-h-[78dvh] lg:justify-center">
+            {listening ? (
+              <>
+                <VinylTimer
+                  progress={progress}
+                  seconds={seconds}
+                  playing
+                  urgent={urgent}
+                  className="w-[min(78vw,50dvh)] lg:w-[min(42vw,62dvh)]"
+                />
+                <div className="flex items-center gap-5">
+                  <Equalizer bars={7} className={urgent ? "h-12 w-20 text-white" : "h-12 w-20 text-mint"} />
+                  <p key={urgent ? seconds : "steady"} className="animate-tick font-display text-7xl leading-none tabular-nums">
+                    {seconds}
+                  </p>
+                  <Equalizer bars={7} className={urgent ? "h-12 w-20 text-white" : "h-12 w-20 text-mint"} />
                 </div>
-              </div>
+              </>
             ) : (
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-                {room.round.coverUrl ? (
-                  <img
-                    src={room.round.coverUrl}
-                    alt={`${room.round.title} cover art`}
-                    className="h-48 w-full max-w-full shrink-0 rounded-lg border border-border object-cover sm:h-48 sm:w-48"
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="flex h-48 w-full max-w-full shrink-0 items-center justify-center rounded-lg border border-border bg-muted/60 sm:h-48 sm:w-48">
-                    <Radio className="h-14 w-14 text-muted-foreground" />
-                  </div>
-                )}
-                <div>
-                  <p className="text-xl font-bold text-card-foreground">{room.round.title}</p>
-                  <p className="font-semibold text-muted-foreground">{room.round.artist}</p>
-                  <p className="text-sm text-muted-foreground">Year: {room.round.year}</p>
+              <>
+                <AlbumSleeve
+                  key={round.id}
+                  coverUrl={round.coverUrl}
+                  title={round.title}
+                  className="w-[min(58vw,38dvh)] lg:w-[min(28vw,46dvh)]"
+                />
+                <div className="animate-slide-up max-w-xl text-center">
+                  <h1 className="text-balance font-display text-4xl leading-[0.95] lg:text-6xl">{round.title}</h1>
+                  <p className="mt-2 text-balance text-2xl font-bold">
+                    {round.artist}, {round.year}
+                  </p>
                 </div>
-              </div>
+                {state.phase === "INTERMISSION" ? (
+                  <p className="text-lg font-bold">
+                    {isLastRound ? "Final results" : "Next song"} in{" "}
+                    <span key={seconds} className="animate-tick inline-block font-display text-2xl">
+                      {seconds}
+                    </span>
+                  </p>
+                ) : null}
+              </>
             )}
-          </div>
-        </GameCard>
 
-        <GameCard className="p-5">
-          <h3 className="mb-4 font-bold text-card-foreground">{finishedGame ? "Final Standings" : "Live Leaderboard"}</h3>
-          <div className="stagger-children flex flex-col gap-2">
-            {leaderboard.map((entry, index) => (
-              <div
-                key={entry.id}
-                className={`flex items-center justify-between rounded-xl border px-4 py-3 ${
-                  index === 0
-                    ? "border-[hsl(var(--primary)/0.3)] bg-[hsl(var(--primary)/0.08)]"
-                    : "border-border bg-muted/40"
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <span className="text-lg font-bold text-muted-foreground">#{index + 1}</span>
-                  <div
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-                    style={{ backgroundColor: entry.color }}
-                  >
-                    {entry.name.charAt(0)}
-                  </div>
-                  <span className="font-semibold text-card-foreground">{entry.name}</span>
-                </div>
-                <span className="font-mono text-lg font-bold text-[hsl(var(--primary))]">{entry.points}</span>
+            <Button variant={listening ? "accent" : "outline"} size="lg" onClick={controls.skipPhase}>
+              <FastForward className="h-5 w-5 fill-current" aria-hidden="true" />
+              {listening
+                ? "Reveal now"
+                : state.phase === "REVEAL"
+                  ? "Keep going"
+                  : isLastRound
+                    ? "Show results"
+                    : "Next song"}
+            </Button>
+          </section>
+
+          <section className="flex flex-col gap-5">
+            <GameCard className="p-4 lg:p-5">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="font-display text-2xl leading-none">{listening ? "Who knows it?" : "Standings"}</h2>
+                {listening && leaderboard.length > 0 ? (
+                  <Badge variant={lockedInCount === leaderboard.length ? "success" : "warning"}>
+                    {lockedInCount}/{leaderboard.length} locked in
+                  </Badge>
+                ) : null}
               </div>
-            ))}
-            {leaderboard.length === 0 ? <p className="text-center text-sm text-muted-foreground">No players in room.</p> : null}
-          </div>
-        </GameCard>
+              <Standings
+                entries={leaderboard}
+                lockedInIds={listening ? lockedInIds : undefined}
+                gains={listening ? undefined : gains}
+              />
+            </GameCard>
 
-        {finishedGame ? (
-          <GameCard className="p-5">
-            <h3 className="mb-4 flex items-center gap-2 font-bold text-card-foreground">
-              <Music className="h-4 w-4 text-[hsl(var(--accent))]" />
-              Songs Used
-            </h3>
-            {songsUsed.length > 0 ? (
-              <ol className="space-y-2">
-                {songsUsed.map((round, index) => (
-                  <li key={round.id} className="flex items-center gap-3 rounded-xl border border-border bg-muted/35 p-3">
-                    {round.coverUrl ? (
-                      <img
-                        src={round.coverUrl}
-                        alt={`${round.title} cover art`}
-                        className="h-14 w-14 shrink-0 rounded-md border border-border object-cover"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-md border border-border bg-muted/60">
-                        <Music className="h-4 w-4 text-muted-foreground" />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-card-foreground">{round.title}</p>
-                      <p className="truncate text-xs text-muted-foreground">{round.artist}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-mono text-sm font-bold text-card-foreground">{round.year}</p>
-                      <p className="text-[10px] text-muted-foreground">#{index + 1}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="text-sm text-muted-foreground">No rounds recorded for this game.</p>
-            )}
-          </GameCard>
-        ) : null}
+            <details className="sticker group rounded-3xl">
+              <summary className="flex cursor-pointer list-none items-center gap-2 p-4 font-bold [&::-webkit-details-marker]:hidden">
+                <Volume2 className="h-5 w-5" aria-hidden="true" />
+                Sound
+                <CatMascot variant="chill" className="ml-auto h-8" />
+              </summary>
+              <div className="p-4 pt-0">
+                <SoundPanel />
+              </div>
+            </details>
 
-        <div className="grid gap-4">
-          <GameCard className="p-5">
-            <h3 className="mb-4 font-bold text-card-foreground">Spotify Playback</h3>
-            <div className="flex flex-col gap-3">
-              <p className="flex items-center gap-2 rounded-xl border border-border bg-muted/40 p-3 text-sm text-card-foreground">
-                <span className={`h-2.5 w-2.5 rounded-full ${spotifyReady ? "bg-[hsl(155_65%_40%)]" : "bg-[hsl(45_95%_52%)]"}`} />
-                {spotifyReady ? "Connected & Ready" : "Waiting for ready state"}
-              </p>
-              <details className="rounded-xl border border-border bg-muted/20 p-3 text-sm text-muted-foreground">
-                <summary className="cursor-pointer font-semibold text-card-foreground">Advanced controls</summary>
-                <div className="mt-3 space-y-3">
-                  <label className="grid gap-2">
-                    Access token
-                    <Input
-                      type="password"
-                      value={token}
-                      onChange={(event) => setToken(event.target.value)}
-                      placeholder="Paste OAuth token"
-                    />
-                  </label>
-                  <label className="grid gap-2">
-                    Playback device
-                    <select
-                      className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground"
-                      value={spotifyPreferredDeviceId ?? ""}
-                      onChange={(event) => setSpotifyPreferredDeviceId(event.target.value || null)}
-                    >
-                      <option value="">Auto (recommended)</option>
-                      {spotifyAvailableDevices.map((device) => (
-                        <option key={device.id} value={device.id}>
-                          {`${device.name} (${device.type})${device.isActive ? " [active]" : ""}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm" onClick={saveToken}>Save Token</Button>
-                    <Button variant="outline" size="sm" onClick={() => void refreshSpotifyDevices()}>
-                      Refresh Devices
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => void initializeSpotify()}>
-                      <Radio className="h-3.5 w-3.5" />
-                      Init SDK
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        void playSpotifyTrack(
-                          finishedGame ? FINAL_STANDINGS_ANTHEM_URI : room.round.spotifyUri,
-                          finishedGame ? 0 : room.round.startMs,
-                        )
-                      }
-                    >
-                      <FastForward className="h-3.5 w-3.5" />
-                      Force Play
-                    </Button>
-                  </div>
-                  <div role="status" aria-live="polite" className="space-y-1 text-xs">
-                    <p>Connected: {spotifyConnected ? "yes" : "no"}</p>
-                    <p>Ready: {spotifyReady ? "yes" : "no"}</p>
-                    <p>Device ID: {spotifyDeviceId ?? "none"}</p>
-                    <p>Selected Device: {spotifyPreferredDeviceId ?? "auto"}</p>
-                    <p>Visible Devices: {spotifyAvailableDevices.length}</p>
-                    {!interactionUnlocked ? <p>Tap/click once to unlock browser audio.</p> : null}
-                    {tokenStatus ? <p>{tokenStatus}</p> : null}
-                    {spotifyError ? <p className="text-[hsl(var(--destructive))]">{spotifyError}</p> : null}
-                    <div className="max-h-36 overflow-auto rounded-lg border border-border/80 bg-muted/30 p-2 font-mono text-[11px] leading-4">
-                      {spotifyDebugMessages.length === 0 ? (
-                        <p>No Spotify debug events yet.</p>
-                      ) : (
-                        spotifyDebugMessages.map((line, index) => <p key={`${index}:${line}`}>{line}</p>)
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </details>
-            </div>
-          </GameCard>
-        </div>
-
-        <div className="flex justify-center gap-3">
-          <Button asChild variant="outline" size="sm">
-            <Link to={`/host/lobby/${roomId}`}>Back To Lobby</Link>
-          </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link to="/">
-              <Home className="h-4 w-4" />
-              Home
-            </Link>
-          </Button>
+            <Button asChild variant="ghost" className="self-center">
+              <Link to={`/host/lobby/${roomId}`} viewTransition>
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                Back to lobby
+              </Link>
+            </Button>
+          </section>
         </div>
       </div>
     </GameLayout>

@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "./+types/host-lobby";
 import { Link, useFetcher, useNavigate, useSearchParams } from "react-router";
-import { Check, CheckCheck, ChevronDown, ChevronUp, Copy, Link2, Music2, Play, Shield, Users, Wifi } from "lucide-react";
+import { Check, Copy, Home, Loader2, Play, Plus, Share2, Trash2 } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 
-import { CatMascot, GameCard, GameLayout, GameSubtitle, GameTitle } from "~/components/game/game-layout";
+import { Avatar, CatMascot, Equalizer, GameCard, GameLayout } from "~/components/game/game-layout";
+import { useHostAudio } from "~/components/host/host-audio";
+import { SoundPanel } from "~/components/host/sound-panel";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -18,13 +21,14 @@ import {
   gameSongCountPresets,
   parseGameSongCount,
 } from "~/lib/game-settings";
-import { useRoomState } from "~/lib/game-engine";
+import { phaseDurations, useRoomState } from "~/lib/game-engine";
 import {
   clearStoredSpotifyToken,
   getStoredSpotifyTokenStatus,
   storeSpotifyToken,
 } from "~/lib/spotify-token";
 import { buildUserPlaylistSelectionId } from "~/lib/playlist-selection";
+import { cn } from "~/lib/utils";
 
 export function meta({}: Route.MetaArgs) {
   return [{ title: "ChronoJam | Host Lobby" }];
@@ -237,6 +241,7 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
   const playlistMutation = useFetcher<HostLobbyActionResult>();
   const catalogMutation = useFetcher<HostLobbyActionResult>();
   const room = useRoomState(roomId, "host");
+  const { stopGameMusic } = useHostAudio();
   const finishedResetAppliedRef = useRef(false);
   const handledRemovalRef = useRef("");
   const lastCatalogTokenRef = useRef("");
@@ -248,13 +253,37 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
   const [tokenExpiresAt, setTokenExpiresAt] = useState(0);
   const [tokenCheckedAt, setTokenCheckedAt] = useState(Date.now());
   const [copied, setCopied] = useState(false);
+  const { applyLobbySetup } = room.controls;
+
+  /** Draws a new set of songs on the server. Starting is blocked until those songs have arrived. */
+  const syncSetup = useCallback(
+    async (playlistIds: string[], songCount: number) => {
+      const setupKey = `${playlistIds.join(",")}|${songCount}`;
+      latestSetupKeyRef.current = setupKey;
+      setSyncing(true);
+      await applyLobbySetup({ playlistIds, songCount });
+      if (latestSetupKeyRef.current === setupKey) {
+        setSyncing(false);
+        setSettingsDirty(false);
+      }
+    },
+    [applyLobbySetup],
+  );
+
+  useEffect(() => {
+    setJoinUrl(`${window.location.origin}/play/join?room=${encodeURIComponent(roomId)}`);
+    setCanShare(typeof navigator.share === "function");
+  }, [roomId]);
 
   const [hostSpotifyUserId, setHostSpotifyUserId] = useState<string | null>(loaderData.hostSpotifyUserId);
   const [playlistCatalog, setPlaylistCatalog] = useState<PlaylistCatalogEntry[]>(loaderData.playlistCatalog);
   const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
   const [requestedSongCount, setRequestedSongCount] = useState(defaultGameSongCount);
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [playlistToolsOpen, setPlaylistToolsOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const latestSetupKeyRef = useRef("");
+  const [joinUrl, setJoinUrl] = useState("");
+  const [canShare, setCanShare] = useState(false);
   const mutationPending = playlistMutation.state !== "idle";
   const mutationResult = playlistMutation.data ?? null;
   const tokenMissing = !browserSpotifyToken;
@@ -317,8 +346,19 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
       return;
     }
 
-    navigate(`/host/game/${roomId}`, { replace: true });
+    navigate(`/host/game/${roomId}`, { replace: true, viewTransition: true });
   }, [navigate, room.state.lifecycle, roomId]);
+
+  // Silence music left over from the last game. Delayed because the room briefly looks like a lobby
+  // while its real state loads, and a running game redirects straight back to the game screen.
+  useEffect(() => {
+    if (room.state.lifecycle === "running") {
+      return;
+    }
+
+    const timer = window.setTimeout(stopGameMusic, 800);
+    return () => window.clearTimeout(timer);
+  }, [room.state.lifecycle, stopGameMusic]);
 
   useEffect(() => {
     if (room.state.lifecycle === "finished") {
@@ -327,21 +367,12 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
       }
 
       finishedResetAppliedRef.current = true;
-      setSettingsDirty(false);
-      room.controls.applyLobbySetup({
-        playlistIds: room.state.playlistIds,
-        songCount: room.state.gameSongCount,
-      });
+      void syncSetup(room.state.playlistIds, room.state.gameSongCount);
       return;
     }
 
     finishedResetAppliedRef.current = false;
-  }, [
-    room.controls,
-    room.state.gameSongCount,
-    room.state.lifecycle,
-    room.state.playlistIds,
-  ]);
+  }, [room.state.gameSongCount, room.state.lifecycle, room.state.playlistIds, syncSetup]);
 
   useEffect(() => {
     syncTokenState();
@@ -515,39 +546,35 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
   const setupChanged =
     normalizedSelectedPlaylistIds.join(",") !== room.state.playlistIds.join(",") ||
     selectedGameSongCount !== room.state.gameSongCount;
-  const canApplySetup =
-    tokenValid && room.state.lifecycle !== "running" && (room.state.lifecycle !== "lobby" || setupChanged);
-  const canStartNormally =
-    tokenValid &&
-    room.state.lifecycle === "lobby" &&
-    !setupChanged &&
-    (room.state.participants.length === 0 || allReady);
-  const canForceStart =
-    tokenValid &&
-    room.state.lifecycle === "lobby" &&
-    !setupChanged &&
-    room.state.participants.length > 0 &&
-    !allReady;
+  const canStart = tokenValid && room.state.lifecycle === "lobby" && !setupChanged && !syncing;
 
-  const playlistNameById = useMemo(
-    () => new Map(playlistEntries.map((entry) => [entry.id, entry.name] as const)),
-    [playlistEntries],
-  );
-  const activePlaylistText = room.state.playlistIds
-    .map((playlistId) => playlistNameById.get(playlistId) ?? playlistId)
-    .join(" + ");
-
-  const applySetup = () => {
-    if (!tokenValid) {
+  // Settings save themselves shortly after the last change.
+  useEffect(() => {
+    if (!tokenValid || !settingsDirty || room.state.lifecycle === "running") {
       return;
     }
 
-    setSettingsDirty(false);
-    room.controls.applyLobbySetup({
-      playlistIds: normalizedSelectedPlaylistIds,
-      songCount: selectedGameSongCount,
-    });
-  };
+    if (!setupChanged) {
+      if (!syncing) {
+        setSettingsDirty(false);
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void syncSetup(normalizedSelectedPlaylistIds, selectedGameSongCount);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    normalizedSelectedPlaylistIds,
+    room.state.lifecycle,
+    selectedGameSongCount,
+    settingsDirty,
+    setupChanged,
+    syncSetup,
+    syncing,
+    tokenValid,
+  ]);
 
   useEffect(() => {
     if (!mutationResult || !mutationResult.ok) {
@@ -595,9 +622,9 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
     setSettingsDirty(true);
   }, [mutationResult, playlistCatalog]);
 
-  const copyCode = async () => {
+  const copyLink = async () => {
     try {
-      await navigator.clipboard.writeText(roomId);
+      await navigator.clipboard.writeText(joinUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -605,113 +632,206 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
     }
   };
 
-  const connectParams = new URLSearchParams();
-  connectParams.set("room", roomId);
-  const connectHref = `/auth/spotify/start?${connectParams.toString()}`;
+  const shareLink = async () => {
+    try {
+      await navigator.share({ title: "ChronoJam", text: `Join my music quiz, room ${roomId}`, url: joinUrl });
+    } catch {
+      // The host closed the share sheet.
+    }
+  };
+
+  const togglePack = (packId: string) => {
+    if (normalizedSelectedPlaylistIds.includes(packId)) {
+      if (normalizedSelectedPlaylistIds.length > 1) {
+        setSettingsDirty(true);
+        setSelectedPlaylistIds(normalizedSelectedPlaylistIds.filter((id) => id !== packId));
+      }
+      return;
+    }
+
+    setSettingsDirty(true);
+    setSelectedPlaylistIds([...normalizedSelectedPlaylistIds, packId]);
+  };
+
+  const connectHref = `/auth/spotify/start?${new URLSearchParams({ room: roomId }).toString()}`;
+  const playerCount = readinessRows.length;
+  const roundMs = phaseDurations.LISTEN + phaseDurations.REVEAL + phaseDurations.INTERMISSION;
+  const gameMinutes = Math.max(1, Math.round((selectedGameSongCount * roundMs) / 60_000));
+  const startHint = !tokenValid
+    ? "Connect Spotify to start."
+    : setupChanged || syncing
+      ? "Picking the songs…"
+      : playerCount === 0
+        ? "Nobody has joined yet."
+        : allReady
+          ? "Everyone is ready!"
+          : `${readyCount} of ${playerCount} ready. Late phones will catch up.`;
 
   return (
-    <GameLayout className="mx-auto max-w-3xl">
-      <div className="animate-slide-up flex flex-col items-center gap-6">
-        <div className="flex flex-col items-center gap-3">
-          <Badge variant="warning">Host</Badge>
-          <GameTitle className="text-2xl md:text-3xl">Game Lobby</GameTitle>
-          <GameSubtitle>
-            {activePlaylistText || "No playlists selected"} - {room.state.gameSongCount} songs
-          </GameSubtitle>
+    <GameLayout className="max-w-5xl">
+      <div className="grid gap-5 pb-32 lg:grid-cols-[1fr_1.35fr] lg:items-start">
+        <div className="flex flex-col gap-5">
+          <GameCard className="animate-slide-up overflow-hidden text-center">
+            <div className="bg-butter px-5 pb-4 pt-5">
+              <h1 className="text-lg font-bold">Join with this code</h1>
+              <p className="font-display text-[clamp(4rem,20vw,6rem)] leading-none tracking-wide">{roomId}</p>
+            </div>
+            <div className="flex items-center justify-center gap-5 border-t-[3px] border-ink p-5">
+              <div className="grid h-32 w-32 shrink-0 place-items-center">
+                {joinUrl ? (
+                  <QRCodeSVG value={joinUrl} size={128} fgColor="#2a1330" bgColor="#ffffff" title="Scan to join the room" />
+                ) : null}
+              </div>
+              <div className="flex flex-col items-start gap-2">
+                <p className="text-left font-semibold leading-snug">Scan it, or send the link.</p>
+                {canShare ? (
+                  <Button size="sm" variant="secondary" onClick={() => void shareLink()}>
+                    <Share2 className="h-4 w-4" aria-hidden="true" />
+                    Share
+                  </Button>
+                ) : null}
+                <Button size="sm" variant={copied ? "success" : "outline"} onClick={() => void copyLink()}>
+                  {copied ? (
+                    <Check className="h-4 w-4" strokeWidth={3} aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {copied ? "Copied" : "Copy link"}
+                </Button>
+              </div>
+            </div>
+          </GameCard>
+
+          <GameCard className="animate-slide-up p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-display text-2xl leading-none">Players</h2>
+              {playerCount > 0 ? (
+                <Badge variant={allReady ? "success" : "default"}>
+                  {readyCount}/{playerCount} ready
+                </Badge>
+              ) : null}
+            </div>
+            {playerCount === 0 ? (
+              <div className="flex items-center gap-4">
+                <CatMascot variant="thinking" size="md" className="animate-bob" />
+                <p className="text-lg font-semibold leading-snug">Quiet in here. Players pop up as they join.</p>
+              </div>
+            ) : (
+              <ul className="flex flex-wrap gap-2">
+                {readinessRows.map(({ player, ready }) => (
+                  <li
+                    key={player.id}
+                    className={cn(
+                      "animate-pop flex max-w-full items-center gap-2 rounded-full border-[3px] border-ink py-1 pl-1 pr-3 transition-colors",
+                      ready ? "bg-mint" : "bg-white",
+                    )}
+                  >
+                    <Avatar name={player.name} color={player.color} className="h-8 w-8 text-sm" />
+                    <span className="truncate text-lg font-bold">{player.name}</span>
+                    {ready ? (
+                      <Check className="h-4 w-4 shrink-0" strokeWidth={3.5} aria-label="Ready" />
+                    ) : (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-label="Loading" />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </GameCard>
         </div>
 
-        <GameCard className="w-full max-w-sm p-6 text-center" glow>
-          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-muted-foreground">Room Code</p>
-          <div className="flex items-center justify-center gap-3">
-            <span className="font-mono text-5xl font-bold tracking-[0.25em] text-[hsl(var(--primary))]">{roomId}</span>
-            <button
-              type="button"
-              onClick={copyCode}
-              className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-card-foreground"
-              aria-label="Copy room code"
-            >
-              {copied ? <CheckCheck className="h-5 w-5 text-[hsl(155_65%_40%)]" /> : <Copy className="h-5 w-5" />}
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-muted-foreground">Share this with your players</p>
-        </GameCard>
-
-        <GameCard className="w-full p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Link2 className="h-4 w-4 text-[hsl(var(--accent))]" />
-              <h3 className="font-bold text-card-foreground">Spotify Connection</h3>
-            </div>
-            <Badge variant={tokenValid ? "success" : "warning"}>{tokenValid ? "Connected" : "Reconnect required"}</Badge>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-muted/20 p-4">
-            <Button asChild className="bg-[hsl(155_65%_40%)] text-white hover:bg-[hsl(155_65%_40%/0.9)]">
-              <a href={connectHref}>
-                <Link2 className="h-4 w-4" />
-                {tokenValid ? "Reconnect Spotify" : "Connect Spotify"}
-              </a>
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {tokenValid
-                ? `Token active (${tokenRemainingMinutes}m remaining).`
-                : tokenExpired
-                  ? "Token expired. Reconnect to continue."
-                  : "Connect Spotify to enable setup, imports, and game start."}
-            </p>
-          </div>
-          {spotifyTokenStatus ? <p className="mt-3 text-xs text-muted-foreground">{spotifyTokenStatus}</p> : null}
-        </GameCard>
-
-        <GameCard className="w-full p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Music2 className="h-4 w-4 text-[hsl(var(--accent))]" />
-              <h3 className="font-bold text-card-foreground">Game Setup</h3>
-            </div>
-            <Badge variant={setupChanged ? "warning" : "success"}>{setupChanged ? "Changes not synced" : "Synced"}</Badge>
-          </div>
-
-          <div className="mb-5 rounded-xl border border-border bg-muted/20">
-            <button
-              type="button"
-              onClick={() => setPlaylistToolsOpen((current) => !current)}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-              disabled={!tokenValid}
-            >
-              <div>
-                <p className="text-sm font-semibold text-card-foreground">Import Spotify Playlists</p>
-                <p className="text-xs text-muted-foreground">
-                  {userPlaylistEntries.length} personal playlist{userPlaylistEntries.length === 1 ? "" : "s"}
+        <div className={cn("flex flex-col gap-5", !tokenValid && "order-first lg:order-none")}>
+          {!tokenValid ? (
+            <GameCard className="animate-slide-up flex flex-col items-center gap-4 p-6 text-center">
+              <CatMascot variant="chill" size="lg" />
+              <h2 className="text-balance font-display text-3xl leading-none">Plug in your Spotify</h2>
+              <p className="max-w-sm text-lg font-medium">
+                {tokenExpired ? "Your Spotify session ran out." : "The music plays from your Premium account."} Connect to
+                pick songs and start.
+              </p>
+              <Button asChild variant="success" size="lg">
+                <a href={connectHref}>Connect Spotify</a>
+              </Button>
+              {spotifyTokenStatus.includes("error") ? (
+                <p role="alert" className="font-semibold text-destructive">
+                  {spotifyTokenStatus}
                 </p>
-              </div>
-              {playlistToolsOpen ? (
-                <ChevronUp className="h-4 w-4 text-muted-foreground" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              )}
-            </button>
+              ) : null}
+            </GameCard>
+          ) : (
+            <>
+              <GameCard className="animate-slide-up p-5">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <h2 className="font-display text-2xl leading-none">Pick your records</h2>
+                  {setupChanged || syncing ? <Loader2 className="h-5 w-5 animate-spin" aria-label="Saving" /> : null}
+                </div>
+                <div className="grid grid-cols-2 gap-x-9 gap-y-5 pr-6 sm:grid-cols-3">
+                  {playlistEntries.map((entry, index) => (
+                    <PackSleeve
+                      key={entry.id}
+                      name={entry.name}
+                      songCount={entry.roundCount}
+                      color={sleeveColors[index % sleeveColors.length]!}
+                      selected={normalizedSelectedPlaylistIds.includes(entry.id)}
+                      onToggle={() => togglePack(entry.id)}
+                    />
+                  ))}
+                </div>
 
-            {playlistToolsOpen ? (
-              <div className="grid gap-4 border-t border-border px-4 py-4 md:grid-cols-2">
-                <div className="space-y-3">
-                  <p className="text-sm font-semibold text-card-foreground">Import Spotify Playlist</p>
-                  <playlistMutation.Form method="post" className="grid gap-3">
-                    <input type="hidden" name="intent" value="add_user_playlist" />
-                    <input type="hidden" name="spotifyAccessToken" value={browserSpotifyToken} />
-                    <label className="grid gap-1 text-xs font-semibold text-card-foreground">
-                      Pack ID
+                <div className="mt-6">
+                  <div className="mb-2 flex items-baseline justify-between gap-3">
+                    <h3 className="text-lg font-bold">How many songs?</h3>
+                    <p className="font-medium text-ink-soft">About {gameMinutes} min</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {gameSongCountPresets.map((preset) => (
+                      <Button
+                        key={preset}
+                        type="button"
+                        variant={selectedGameSongCount === preset ? "accent" : "outline"}
+                        aria-pressed={selectedGameSongCount === preset}
+                        className="min-w-14 font-display text-lg font-normal"
+                        onClick={() => {
+                          setSettingsDirty(true);
+                          setRequestedSongCount(preset);
+                        }}
+                        disabled={preset > selectedRoundCapacity}
+                      >
+                        {preset}
+                      </Button>
+                    ))}
+                    <label className="flex items-center gap-2 font-semibold">
+                      <span className="sr-only">Custom number of songs, up to {selectedRoundCapacity}</span>
                       <Input
-                        name="playlistPackId"
-                        placeholder="e.g. my-party-mix"
-                        required
-                        autoCorrect="off"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        disabled={!tokenValid || mutationPending}
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={selectedRoundCapacity}
+                        value={requestedSongCount}
+                        onChange={(event) => {
+                          const parsed = parseGameSongCount(event.target.value);
+                          if (parsed === null) {
+                            return;
+                          }
+                          setSettingsDirty(true);
+                          setRequestedSongCount(clampGameSongCount(parsed, selectedRoundCapacity, defaultGameSongCount));
+                        }}
+                        className="h-11 w-20 px-2 text-center"
                       />
                     </label>
-                    <label className="grid gap-1 text-xs font-semibold text-card-foreground">
-                      Spotify playlist URL or ID
+                  </div>
+                </div>
+
+                <details className="mt-5 border-t-2 border-ink/10 pt-4">
+                  <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-bold [&::-webkit-details-marker]:hidden">
+                    <Plus className="h-5 w-5" strokeWidth={3} aria-hidden="true" />
+                    Add your own Spotify playlist
+                  </summary>
+                  <playlistMutation.Form method="post" className="mt-3 grid gap-3">
+                    <input type="hidden" name="intent" value="add_user_playlist" />
+                    <input type="hidden" name="spotifyAccessToken" value={browserSpotifyToken} />
+                    <label className="grid gap-1 font-semibold">
+                      Playlist link
                       <Input
                         name="playlist"
                         placeholder="https://open.spotify.com/playlist/..."
@@ -719,307 +839,112 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
                         autoCorrect="off"
                         autoCapitalize="none"
                         spellCheck={false}
-                        disabled={!tokenValid || mutationPending}
+                        disabled={mutationPending}
                       />
                     </label>
-                    <Button
-                      type="submit"
-                      variant="outline"
-                      disabled={!tokenValid || mutationPending}
-                    >
-                      Import to My Playlists
+                    <label className="grid gap-1 font-semibold">
+                      Short name
+                      <Input
+                        name="playlistPackId"
+                        placeholder="my-party-mix"
+                        required
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        disabled={mutationPending}
+                      />
+                    </label>
+                    <Button type="submit" variant="secondary" className="w-fit" disabled={mutationPending}>
+                      {mutationPending ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
+                      Add playlist
                     </Button>
                   </playlistMutation.Form>
-                  {!tokenValid ? (
-                    <p className="text-xs text-muted-foreground">
-                      Connect Spotify first to import playlists tied to your Spotify user ID.
-                    </p>
-                  ) : !hostSpotifyUserId ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <p className="text-xs text-muted-foreground">
-                          Spotify token is present, but user profile could not be resolved.
-                        </p>
-                        <catalogMutation.Form method="post">
-                          <input type="hidden" name="intent" value="load_catalog" />
-                          <input type="hidden" name="spotifyAccessToken" value={browserSpotifyToken} />
-                          <Button type="submit" variant="outline" size="sm" disabled={catalogMutation.state !== "idle"}>
-                            Retry
-                          </Button>
-                        </catalogMutation.Form>
-                      </div>
-                      {catalogMutation.state !== "idle" ? (
-                        <Badge variant="default" className="w-fit">
-                          Resolving Spotify profile...
-                        </Badge>
-                      ) : null}
-                      {catalogError ? (
-                        <Badge variant="warning" className="w-fit">
-                          {catalogError}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Connected Spotify user: <code>{hostSpotifyUserId}</code>
-                    </p>
-                  )}
-                </div>
 
-                <div className="space-y-3">
-                  <p className="text-sm font-semibold text-card-foreground">My Imported Playlists</p>
-                  {userPlaylistEntries.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No user playlists imported yet.</p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
+                  {mutationResult ? (
+                    <p
+                      role="status"
+                      className={cn("mt-3 font-semibold", mutationResult.ok ? "text-ink" : "text-destructive")}
+                    >
+                      {mutationResult.message}
+                    </p>
+                  ) : null}
+
+                  {!hostSpotifyUserId && catalogMutation.state === "idle" ? (
+                    <catalogMutation.Form method="post" className="mt-3 flex flex-wrap items-center gap-3">
+                      <input type="hidden" name="intent" value="load_catalog" />
+                      <input type="hidden" name="spotifyAccessToken" value={browserSpotifyToken} />
+                      <p className="font-medium text-ink-soft">
+                        {catalogError || "Your own playlists haven't loaded."}
+                      </p>
+                      <Button type="submit" variant="outline" size="sm">
+                        Try again
+                      </Button>
+                    </catalogMutation.Form>
+                  ) : null}
+
+                  {userPlaylistEntries.length > 0 ? (
+                    <ul className="mt-4 flex flex-col gap-2">
                       {userPlaylistEntries.map((entry) => (
-                        <div
-                          key={entry.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card p-2"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-card-foreground">{entry.name}</p>
-                            <p className="text-[11px] text-muted-foreground">
-                              {entry.playlistId} ({entry.roundCount} songs)
-                            </p>
-                          </div>
+                        <li key={entry.id} className="flex items-center justify-between gap-2 rounded-2xl bg-muted py-2 pl-4 pr-2">
+                          <span className="min-w-0 truncate font-semibold">{entry.name}</span>
                           <playlistMutation.Form method="post">
                             <input type="hidden" name="intent" value="remove_user_playlist" />
                             <input type="hidden" name="playlistSelectionId" value={entry.id} />
                             <input type="hidden" name="spotifyAccessToken" value={browserSpotifyToken} />
-                            <Button type="submit" variant="outline" size="sm" disabled={!tokenValid || mutationPending}>
+                            <Button type="submit" variant="outline" size="sm" disabled={mutationPending}>
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
                               Remove
                             </Button>
                           </playlistMutation.Form>
-                        </div>
+                        </li>
                       ))}
-                    </div>
-                  )}
-                  {mutationResult ? (
-                    <Badge variant={mutationResult.ok ? "success" : "warning"} className="w-fit">
-                      {mutationResult.message}
-                    </Badge>
+                    </ul>
                   ) : null}
-                </div>
-              </div>
-            ) : null}
+                </details>
+              </GameCard>
+
+              <GameCard className="animate-slide-up p-5">
+                <h2 className="mb-4 font-display text-2xl leading-none">Sound check</h2>
+                <SoundPanel />
+              </GameCard>
+
+              <p className="px-2 font-medium">
+                Spotify stays connected for {tokenRemainingMinutes} more min.{" "}
+                <a href={connectHref} className="font-bold underline">
+                  Reconnect
+                </a>
+                {tokenRemainingMinutes < gameMinutes ? " first, or it will run out mid-game." : null}
+              </p>
+            </>
+          )}
+
+          <div className="flex flex-wrap justify-center gap-2 lg:justify-start">
+            <Button asChild variant="ghost">
+              <Link to="/" viewTransition>
+                <Home className="h-5 w-5" aria-hidden="true" />
+                Home
+              </Link>
+            </Button>
+            <Button asChild variant="ghost">
+              <Link to="/host/lobby" viewTransition>
+                New room
+              </Link>
+            </Button>
           </div>
+        </div>
+      </div>
 
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-card-foreground">Playlist Packs</p>
-            <div className="grid gap-2 md:grid-cols-2">
-              {playlistEntries.map((entry) => {
-                const selected = normalizedSelectedPlaylistIds.includes(entry.id);
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => {
-                      if (!tokenValid) {
-                        return;
-                      }
-
-                      setSettingsDirty(true);
-                      setSelectedPlaylistIds((current) => {
-                        if (selected) {
-                          if (normalizedSelectedPlaylistIds.length <= 1) {
-                            return current;
-                          }
-                          return current.filter((id) => id !== entry.id);
-                        }
-
-                        return [...new Set([...current, entry.id])];
-                      });
-                    }}
-                    disabled={!tokenValid}
-                    className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
-                      selected
-                        ? "border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.08)]"
-                        : "border-border bg-muted/30"
-                    } ${!tokenValid ? "cursor-not-allowed opacity-60" : ""}`}
-                  >
-                    <div
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 ${
-                        selected
-                          ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]"
-                          : "border-muted-foreground/40"
-                      }`}
-                    >
-                      {selected ? <Check className="h-3 w-3 text-[hsl(var(--primary-foreground))]" /> : null}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-card-foreground">{entry.name}</p>
-                      <p className="text-xs text-muted-foreground">{entry.roundCount} songs</p>
-                    </div>
-                    <Badge className="text-[10px]">{`v${entry.version}`}</Badge>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-xs text-muted-foreground">Selected capacity: {selectedRoundCapacity} songs</p>
-          </div>
-
-          <div className="mt-5 space-y-3">
-            <p className="text-sm font-semibold text-card-foreground">Songs per Game</p>
-            <div className="flex flex-wrap gap-2">
-              {gameSongCountPresets.map((preset) => (
-                <Button
-                  key={preset}
-                  type="button"
-                  variant={requestedSongCount === preset ? "default" : "outline"}
-                  onClick={() => {
-                    if (!tokenValid) {
-                      return;
-                    }
-                    setSettingsDirty(true);
-                    setRequestedSongCount(preset);
-                  }}
-                  disabled={!tokenValid || preset > selectedRoundCapacity}
-                >
-                  {preset}
-                </Button>
-              ))}
-            </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>Custom:</span>
-              <Input
-                type="number"
-                min={1}
-                max={selectedRoundCapacity}
-                step={1}
-                value={requestedSongCount}
-                onChange={(event) => {
-                  if (!tokenValid) {
-                    return;
-                  }
-                  const parsed = parseGameSongCount(event.target.value);
-                  if (parsed === null) {
-                    return;
-                  }
-                  setSettingsDirty(true);
-                  setRequestedSongCount(clampGameSongCount(parsed, selectedRoundCapacity, defaultGameSongCount));
-                }}
-                className="h-9 w-20 text-center"
-                disabled={!tokenValid}
-              />
-              <span>{`(max ${selectedRoundCapacity})`}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Using {selectedGameSongCount} songs (max {selectedRoundCapacity})
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t-[3px] border-ink bg-white pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Equalizer className={cn("hidden h-9 w-12 sm:flex", !canStart && "opacity-30")} />
+            <p className="text-balance font-bold leading-tight" role="status">
+              {startHint}
             </p>
           </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button
-              variant="success"
-              onClick={applySetup}
-              disabled={!canApplySetup}
-            >
-              <Check className="h-4 w-4" />
-              Sync Setup to Players
-            </Button>
-            <Button variant="success" onClick={room.controls.startGame} disabled={!canStartNormally}>
-              <Play className="h-4 w-4" />
-              Start Game
-            </Button>
-            {canForceStart ? (
-              <Button variant="outline" onClick={room.controls.startGame}>
-                Force Start
-              </Button>
-            ) : null}
-          </div>
-        </GameCard>
-
-        <div className="grid w-full gap-4 md:grid-cols-2">
-          <GameCard className="p-5">
-            <div className="mb-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-[hsl(var(--accent))]" />
-                <h3 className="font-bold text-card-foreground">Players</h3>
-              </div>
-              <Badge variant={allReady ? "success" : "default"}>
-                {readyCount}/{readinessRows.length} ready
-              </Badge>
-            </div>
-            <div className="stagger-children flex flex-col gap-2">
-              {readinessRows.length === 0 ? (
-                <div className="flex flex-col items-center gap-3 py-6">
-                  <CatMascot variant="thinking" size="sm" />
-                  <p className="text-center text-sm text-muted-foreground">Waiting for players to join...</p>
-                </div>
-              ) : (
-                readinessRows.map((entry) => (
-                  <div
-                    key={entry.player.id}
-                    className={`flex items-center gap-3 rounded-xl border p-3 ${
-                      entry.ready ? "border-[hsl(155_65%_40%/0.25)] bg-[hsl(155_65%_40%/0.08)]" : "border-border bg-muted/40"
-                    }`}
-                  >
-                    <div
-                      className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-                      style={{ backgroundColor: entry.player.color }}
-                    >
-                      {entry.player.name.charAt(0)}
-                    </div>
-                    <span className="flex-1 text-sm font-semibold text-card-foreground">{entry.player.name}</span>
-                    <Badge variant={entry.ready ? "success" : "default"} className="text-[10px]">
-                      {entry.ready ? "Ready" : "Loading..."}
-                    </Badge>
-                  </div>
-                ))
-              )}
-            </div>
-          </GameCard>
-
-          <GameCard className="p-5">
-            <div className="mb-4 flex items-center gap-2">
-              <Shield className="h-4 w-4 text-[hsl(var(--accent))]" />
-              <h3 className="font-bold text-card-foreground">System Status</h3>
-            </div>
-            <div className="flex flex-col gap-3">
-              <StatusItem
-                label="Spotify Token"
-                detail={tokenValid ? `Host token active (${tokenRemainingMinutes}m left)` : "Reconnect required"}
-                status={tokenValid ? "ready" : "waiting"}
-              />
-              <StatusItem
-                label="Game Setup"
-                detail={setupChanged ? "Changes waiting for sync" : `${room.state.gameSongCount} songs synced`}
-                status={setupChanged ? "waiting" : "ready"}
-              />
-              <StatusItem
-                label="Player Sync"
-                detail={allReady ? "All synced" : "Waiting for players"}
-                status={allReady ? "ready" : "waiting"}
-              />
-            </div>
-          </GameCard>
-        </div>
-
-        {!tokenValid ? (
-          <p className="text-center text-xs font-semibold text-[#8d2e2a]">
-            Spotify token is required. Connect/reconnect before syncing setup or starting.
-          </p>
-        ) : room.state.lifecycle !== "lobby" ? (
-          <p className="text-center text-xs font-semibold text-[#8d2e2a]">
-            Sync setup to reset the room for the next game.
-          </p>
-        ) : setupChanged ? (
-          <p className="text-center text-xs font-semibold text-[#8d2e2a]">
-            Setup changed. Sync setup to players before starting.
-          </p>
-        ) : !canStartNormally ? (
-          <p className="text-center text-xs font-semibold text-[#8d2e2a]">
-            Waiting for preload completion. Use Force Start to override.
-          </p>
-        ) : null}
-
-        <div className="flex flex-wrap justify-center gap-3">
-          <Button asChild variant="outline">
-            <Link to="/host/lobby">New Room</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/">Home</Link>
+          <Button size="xl" className="h-16 shrink-0 px-6 sm:px-10" onClick={room.controls.startGame} disabled={!canStart}>
+            <Play className="h-6 w-6 fill-current" aria-hidden="true" />
+            Start
           </Button>
         </div>
       </div>
@@ -1027,32 +952,55 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
   );
 }
 
-function StatusItem({
-  label,
-  detail,
-  status,
-}: {
-  label: string;
-  detail: string;
-  status: "ready" | "waiting" | "error";
-}) {
-  const dotClass =
-    status === "ready"
-      ? "bg-[hsl(155_65%_40%)]"
-      : status === "error"
-        ? "bg-[hsl(var(--destructive))]"
-        : "bg-[hsl(45_95%_52%)]";
+const sleeveColors = ["var(--coral)", "var(--sky)", "var(--butter)", "var(--lilac)", "var(--mint)"];
 
+/** A playlist as a record sleeve. Picking it slides the record out. */
+function PackSleeve({
+  name,
+  songCount,
+  color,
+  selected,
+  onToggle,
+}: {
+  name: string;
+  songCount: number;
+  color: string;
+  selected: boolean;
+  onToggle: () => void;
+}) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/40 p-3">
-      <div className="relative">
-        <Wifi className="h-4 w-4 text-muted-foreground" />
-        <span className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-card ${dotClass}`} />
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold text-card-foreground">{label}</p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
-      </div>
-    </div>
+    <button type="button" aria-pressed={selected} onClick={onToggle} className="group relative aspect-square text-left">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "absolute inset-[5%] rounded-full border-[3px] border-ink bg-[#170a1b] transition-transform duration-500 ease-[var(--spring)]",
+          selected ? "translate-x-[27%] rotate-180" : "translate-x-0",
+        )}
+      >
+        <span className="absolute inset-[14%] rounded-full border border-white/20" />
+        <span className="absolute inset-[24%] rounded-full border border-white/20" />
+        <span className="absolute inset-[35%] rounded-full border-2 border-ink" style={{ backgroundColor: color }} />
+      </span>
+      <span
+        className={cn(
+          "absolute inset-0 flex flex-col justify-between overflow-hidden rounded-xl border-[3px] border-ink p-3 transition-transform duration-300 ease-[var(--spring)] group-active:scale-95",
+          selected ? "-rotate-2" : "group-hover:-translate-y-1",
+        )}
+        style={{ backgroundColor: color }}
+      >
+        <span className="line-clamp-3 break-words font-display text-xl leading-none sm:text-2xl">{name}</span>
+        <span className="flex items-end justify-between gap-1">
+          <span className="text-sm font-semibold leading-tight">{songCount} songs</span>
+          <span
+            className={cn(
+              "grid h-7 w-7 shrink-0 place-items-center rounded-full border-[3px] border-ink transition-colors",
+              selected ? "bg-ink text-white" : "bg-white/70",
+            )}
+          >
+            {selected ? <Check className="animate-pop h-4 w-4" strokeWidth={4} aria-hidden="true" /> : null}
+          </span>
+        </span>
+      </span>
+    </button>
   );
 }

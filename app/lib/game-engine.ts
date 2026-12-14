@@ -155,7 +155,7 @@ type RoomHookResult = {
     ) => void;
     updatePlaylistIds: (playlistIds: string[]) => void;
     updateGameSongCount: (songCount: number) => void;
-    applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) => void;
+    applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) => Promise<void>;
   };
 };
 
@@ -814,11 +814,8 @@ function applyLobbySetupInState(
   ];
   const nextPlaylistIds = sanitizedPlaylistIds.length > 0 ? sanitizedPlaylistIds : [...defaultPlaylistIds];
   const parsedSongCount = parseGameSongCount(setup.songCount);
-  const nextGameSongCount = clampGameSongCount(
-    parsedSongCount ?? roomState.gameSongCount,
-    roomState.rounds.length,
-    defaultGameSongCount,
-  );
+  // Not clamped to the current rounds: the server is about to draw a new set for this song count.
+  const nextGameSongCount = parsedSongCount ?? roomState.gameSongCount;
 
   return {
     ...roomState,
@@ -1151,25 +1148,19 @@ export function useRoomState(roomId: string, role: RoomRole): RoomHookResult {
             // Best-effort in local dev.
           });
       },
-      applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) => {
+      applyLobbySetup: async (setup: { playlistIds: string[]; songCount: number }) => {
         if (role !== "host") {
           return;
         }
 
-        setState((prevState) => {
-          const nextState = applyLobbySetupInState(prevState, setup);
-          void postRoomCommand(roomId, {
-            type: "apply_lobby_setup",
-            setup,
-          })
-            .then((remote) => {
-              syncRemoteIfNewer(remote);
-            })
-            .catch(() => {
-              // Best-effort in local dev.
-            });
-          return nextState;
-        });
+        setState((prevState) => applyLobbySetupInState(prevState, setup));
+        try {
+          // Always take the server's answer: it holds the freshly drawn rounds, and a host phone
+          // whose clock runs ahead would otherwise discard it as "older".
+          setState(await postRoomCommand(roomId, { type: "apply_lobby_setup", setup }));
+        } catch {
+          // Best-effort in local dev.
+        }
       },
     }),
     [role, roomId, sendStateToServer, syncRemoteIfNewer],

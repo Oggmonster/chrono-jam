@@ -1,6 +1,9 @@
 export const spotifyTokenKey = "chronojam:spotify-access-token";
 export const spotifyTokenExpiryKey = "chronojam:spotify-access-token-expiry";
 
+/** Fired on window when this tab changes the token ("storage" events only reach other tabs). */
+export const spotifyTokenChangedEvent = "chronojam:spotify-token-changed";
+
 export type StoredSpotifyToken = {
   accessToken: string;
   expiresAt: number;
@@ -31,6 +34,7 @@ export function storeSpotifyToken(accessToken: string, expiresInSeconds: number)
   const expiresAt = Date.now() + safeExpiresIn * 1000;
   window.localStorage.setItem(spotifyTokenKey, trimmedToken);
   window.localStorage.setItem(spotifyTokenExpiryKey, String(expiresAt));
+  window.dispatchEvent(new Event(spotifyTokenChangedEvent));
 }
 
 export function clearStoredSpotifyToken() {
@@ -40,6 +44,7 @@ export function clearStoredSpotifyToken() {
 
   window.localStorage.removeItem(spotifyTokenKey);
   window.localStorage.removeItem(spotifyTokenExpiryKey);
+  window.dispatchEvent(new Event(spotifyTokenChangedEvent));
 }
 
 export function isTokenExpiring(expiresAt: number, thresholdMs = 60_000) {

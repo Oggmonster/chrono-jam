@@ -5,23 +5,24 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "~/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
+  "press inline-flex cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-2xl border-[3px] border-ink font-bold text-ink shadow-[0_4px_0_var(--ink)] disabled:pointer-events-none disabled:opacity-45",
   {
     variants: {
       variant: {
-        default: "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:bg-[hsl(var(--primary)/0.9)]",
-        success: "bg-[hsl(155_65%_40%)] text-white hover:bg-[hsl(155_65%_40%/0.9)]",
-        listening: "bg-[hsl(200_75%_50%)] text-white hover:bg-[hsl(200_75%_50%/0.9)]",
-        secondary: "bg-[hsl(var(--secondary))] text-[hsl(var(--secondary-foreground))] hover:bg-[hsl(var(--secondary)/0.8)]",
-        outline:
-          "border border-[hsl(var(--input))] bg-[hsl(var(--card))] text-[hsl(var(--card-foreground))] hover:bg-[hsl(var(--muted)/0.5)]",
-        ghost: "text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted)/0.6)]",
+        default: "bg-coral hover:bg-[#ff7478]",
+        success: "bg-mint hover:bg-[#6cebb4]",
+        accent: "bg-butter hover:bg-[#ffdc66]",
+        secondary: "bg-lilac hover:bg-[#d7c9ff]",
+        outline: "bg-white hover:bg-muted",
+        ghost:
+          "border-transparent bg-transparent text-inherit shadow-none hover:bg-current/10 active:shadow-none [--press-depth:1px]",
       },
       size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
+        default: "h-11 px-4 text-base",
+        sm: "h-9 rounded-xl px-3 text-sm shadow-[0_3px_0_var(--ink)] [--press-depth:3px]",
+        lg: "h-14 px-6 text-lg",
+        xl: "h-[4.5rem] px-8 font-display text-2xl font-normal shadow-[0_6px_0_var(--ink)] [--press-depth:6px]",
+        icon: "h-11 w-11",
       },
     },
     defaultVariants: {
@@ -43,13 +44,7 @@ function Button({
   }) {
   const Comp = asChild ? Slot : "button";
 
-  return (
-    <Comp
-      data-slot="button"
-      className={cn(buttonVariants({ variant, size, className }))}
-      {...props}
-    />
-  );
+  return <Comp data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} />;
 }
 
 export { Button, buttonVariants };

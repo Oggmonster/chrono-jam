@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { isIosDevice, isPlaybackAudible, type PlaybackSample } from "~/lib/audio-output";
+
 declare global {
   interface Window {
     onSpotifyWebPlaybackSDKReady?: () => void;
@@ -19,7 +21,16 @@ type SpotifyPlayer = {
   addListener: (event: string, callback: (payload: any) => void) => void;
   removeListener: (event: string, callback?: (payload: any) => void) => void;
   activateElement?: () => Promise<void> | void;
+  resume?: () => Promise<void>;
+  getCurrentState?: () => Promise<{ paused: boolean; position: number } | null>;
 };
+
+/**
+ * Why the room is silent even though Spotify accepted the request:
+ * - "tap-required": the browser refuses to start audio until the host taps the page.
+ * - "device-asleep": the chosen Spotify app is no longer reachable (iOS suspends it when idle).
+ */
+export type PlaybackIssue = "tap-required" | "device-asleep";
 
 type SpotifyStatus = {
   ready: boolean;
@@ -29,6 +40,8 @@ type SpotifyStatus = {
   debugMessages: string[];
   availableDevices: SpotifyAvailableDevice[];
   preferredDeviceId: string | null;
+  playbackIssue: PlaybackIssue | null;
+  isIos: boolean;
 };
 
 type SpotifyControls = {
@@ -36,12 +49,15 @@ type SpotifyControls = {
   playTrack: (trackUri: string, startMs?: number) => Promise<boolean>;
   pause: () => Promise<void>;
   disconnect: () => void;
-  refreshDevices: () => Promise<void>;
+  refreshDevices: () => Promise<SpotifyAvailableDevice[]>;
+  unlockFromGesture: () => boolean;
+  retryFromGesture: (trackUri: string, startMs?: number) => Promise<boolean>;
   setPreferredDeviceId: (deviceId: string | null) => void;
+  isOnWantedDevice: () => boolean;
 };
 
 type SpotifyHookResult = SpotifyStatus & SpotifyControls;
-type SpotifyAvailableDevice = {
+export type SpotifyAvailableDevice = {
   id: string;
   name: string;
   type: string;
@@ -60,6 +76,8 @@ const PLAYBACK_ERROR_BURST_COUNT = 4;
 const DEVICE_BLOCK_MS = 90_000;
 const DEVICE_CACHE_TTL_MS = 30_000;
 const RATE_LIMIT_FALLBACK_MS = 60_000;
+const AUDIBLE_TIMEOUT_MS = 4_000;
+const AUDIBLE_POLL_MS = 300;
 
 function nowStamp() {
   const now = new Date();
@@ -148,7 +166,12 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
   const tokenRef = useRef(accessToken);
   const initializeInFlightRef = useRef<Promise<boolean> | null>(null);
   const activateDeviceInFlightRef = useRef<Promise<boolean> | null>(null);
-  const playTrackInFlightRef = useRef<Promise<boolean> | null>(null);
+  const playTrackInFlightRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
+  const latestPlayKeyRef = useRef("");
+  const lastPlayedDeviceIdRef = useRef<string | null>(null);
+  const sdkDeviceIdRef = useRef<string | null>(null);
+  const playbackIssueRef = useRef<PlaybackIssue | null>(null);
+  const isIosRef = useRef(false);
   const playerInstanceSeqRef = useRef(0);
   const activePlayerInstanceRef = useRef<number | null>(null);
   const pendingNotReadyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -171,6 +194,18 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
   const [debugMessages, setDebugMessages] = useState<string[]>([]);
   const [availableDevices, setAvailableDevices] = useState<SpotifyAvailableDevice[]>([]);
   const [preferredDeviceId, setPreferredDeviceIdState] = useState<string | null>(null);
+  const [playbackIssue, setPlaybackIssueState] = useState<PlaybackIssue | null>(null);
+  const [isIos, setIsIos] = useState(false);
+
+  useEffect(() => {
+    isIosRef.current = isIosDevice(window.navigator);
+    setIsIos(isIosRef.current);
+  }, []);
+
+  const setPlaybackIssue = useCallback((issue: PlaybackIssue | null) => {
+    playbackIssueRef.current = issue;
+    setPlaybackIssueState(issue);
+  }, []);
 
   const logDebug = useCallback((message: string) => {
     const entry = `[${nowStamp()}] ${message}`;
@@ -184,6 +219,20 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
     const normalized = deviceId?.trim() ? deviceId.trim() : null;
     preferredDeviceIdRef.current = normalized;
     setPreferredDeviceIdState(normalized);
+    setPlaybackIssue(null);
+
+    // Routing to an external device overwrites the current device id, so hand it back to this
+    // browser's own player when the host returns to "auto".
+    if (!normalized && sdkDeviceIdRef.current) {
+      deviceIdRef.current = sdkDeviceIdRef.current;
+      setDeviceId(sdkDeviceIdRef.current);
+    }
+  }, [setPlaybackIssue]);
+
+  /** Whether the last song really went to the device the host picked (or this page by default). */
+  const isOnWantedDevice = useCallback(() => {
+    const wantedDeviceId = preferredDeviceIdRef.current ?? sdkDeviceIdRef.current;
+    return !wantedDeviceId || lastPlayedDeviceIdRef.current === wantedDeviceId;
   }, []);
 
   const resetPlayerState = useCallback(
@@ -205,6 +254,8 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       activePlayerInstanceRef.current = null;
       readyRef.current = false;
       deviceIdRef.current = null;
+      sdkDeviceIdRef.current = null;
+      lastPlayedDeviceIdRef.current = null;
       activateDeviceInFlightRef.current = null;
       playTrackInFlightRef.current = null;
       recentPlaybackErrorTsRef.current = [];
@@ -288,6 +339,30 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
     });
   }, [logDebug]);
 
+  /**
+   * Resolves true once audio is confirmed to be moving in this browser. Only meaningful for our
+   * own SDK player; external Spotify devices are not subject to the browser's autoplay rules.
+   */
+  const waitForAudiblePlayback = useCallback(async () => {
+    const player = playerRef.current;
+    if (!player?.getCurrentState) {
+      return true;
+    }
+
+    const deadline = Date.now() + AUDIBLE_TIMEOUT_MS;
+    let previous: PlaybackSample = null;
+    while (Date.now() < deadline && playerRef.current === player) {
+      const current = await player.getCurrentState().catch(() => null);
+      if (isPlaybackAudible(previous, current)) {
+        return true;
+      }
+      previous = current;
+      await sleep(AUDIBLE_POLL_MS);
+    }
+
+    return false;
+  }, []);
+
   const initialize = useCallback(async () => {
     if (initializeInFlightRef.current) {
       logDebug("initialize: already in progress, waiting for existing call.");
@@ -353,9 +428,14 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           }
 
           readyRef.current = true;
-          deviceIdRef.current = device_id;
+          sdkDeviceIdRef.current = device_id;
           recentPlaybackErrorTsRef.current = [];
-          setDeviceId(device_id);
+          if (!preferredDeviceIdRef.current) {
+            deviceIdRef.current = device_id;
+            setDeviceId(device_id);
+          } else {
+            deviceIdRef.current ??= device_id;
+          }
           setReady(true);
           setConnected(true);
           logDebug(`event: ready device_id=${device_id} player#${instanceId}`);
@@ -381,12 +461,22 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
 
             readyRef.current = false;
             deviceIdRef.current = null;
+            sdkDeviceIdRef.current = null;
+            lastPlayedDeviceIdRef.current = null;
             setConnected(false);
             setReady(false);
             setDeviceId(null);
             activateDeviceInFlightRef.current = null;
             logDebug(`event: not_ready committed device_id=${seenDeviceId} player#${instanceId}`);
           }, NOT_READY_GRACE_MS);
+        });
+
+        player.addListener("autoplay_failed", () => {
+          if (activePlayerInstanceRef.current !== instanceId) {
+            return;
+          }
+          logDebug("event: autoplay_failed (browser wants a tap before it plays audio).");
+          setPlaybackIssue("tap-required");
         });
 
         player.addListener("initialization_error", ({ message }) => {
@@ -448,6 +538,14 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           }
           const trackUri = state?.track_window?.current_track?.uri ?? "unknown";
           const paused = Boolean(state?.paused);
+          if (state && !paused && playbackIssueRef.current === "tap-required") {
+            // Covers slow starts: the song got going on its own after we had given up on it.
+            void waitForAudiblePlayback().then((audible) => {
+              if (audible) {
+                setPlaybackIssue(null);
+              }
+            });
+          }
           const key = `${trackUri}|${paused ? "paused" : "playing"}`;
           if (lastPlayerStateRef.current === key) {
             return;
@@ -552,7 +650,24 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
     });
 
     return initializeInFlightRef.current;
-  }, [logDebug, resetPlayerState]);
+  }, [logDebug, resetPlayerState, setPlaybackIssue, waitForAudiblePlayback]);
+
+  /**
+   * iOS only lets audio start from code that runs synchronously inside a tap, so this must be
+   * called directly from a click/touchend handler, with no awaits in front of it. The player has to exist
+   * already, which is why it is created as soon as the host enters the lobby.
+   */
+  const unlockFromGesture = useCallback(() => {
+    const player = playerRef.current;
+    if (!player || !sdkDeviceIdRef.current || typeof player.activateElement !== "function") {
+      return false;
+    }
+
+    void Promise.resolve(player.activateElement()).catch(() => {
+      logDebug("unlock: activateElement was rejected.");
+    });
+    return true;
+  }, [logDebug]);
 
   const spotifyPut = useCallback(
     async (path: string, body?: unknown) => {
@@ -724,7 +839,18 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
 
   const resolvePlayableDeviceId = useCallback(
     async (preferredDeviceId: string | null, contextLabel: string) => {
-      const devices = await logAvailableDevices(contextLabel);
+      const manualDeviceId = preferredDeviceIdRef.current;
+      let devices = await logAvailableDevices(contextLabel);
+      if (manualDeviceId && !devices.some((device) => device.id === manualDeviceId)) {
+        devices = await logAvailableDevices(`${contextLabel} (selected device missing)`, { force: true });
+
+        // On iOS the silent fallback would be this browser, which is usually still locked. Ask the
+        // host to wake the Spotify app instead of playing to nobody.
+        if (isIosRef.current && !devices.some((device) => device.id === manualDeviceId)) {
+          setPlaybackIssue("device-asleep");
+          return null;
+        }
+      }
       if (devices.length === 0) {
         return preferredDeviceId;
       }
@@ -789,7 +915,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       setConnected(true);
       return fallback.id;
     },
-    [logAvailableDevices, logDebug, pickFallbackDevice],
+    [logAvailableDevices, logDebug, pickFallbackDevice, setPlaybackIssue],
   );
 
   const readSpotifyErrorDetail = useCallback(async (response: Response | null) => {
@@ -873,13 +999,25 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
 
   const playTrack = useCallback(
     async (trackUri: string, startMs = 0) => {
-      if (playTrackInFlightRef.current) {
-        logDebug("playTrack: already in progress, waiting for existing call.");
-        return playTrackInFlightRef.current;
+      const normalizedStartMs = Math.max(0, Math.floor(startMs));
+      const playKey = `${trackUri}@${normalizedStartMs}`;
+      latestPlayKeyRef.current = playKey;
+      const inFlight = playTrackInFlightRef.current;
+      if (inFlight?.key === playKey) {
+        return inFlight.promise;
       }
 
       const runPlayTrack = async () => {
-        const normalizedStartMs = Math.max(0, Math.floor(startMs));
+        if (inFlight) {
+          // A different song is still being started (the host skipped ahead). Let it settle so the
+          // two requests cannot land out of order, then play this one if it is still wanted.
+          logDebug("playTrack: waiting for the previous track request.");
+          await inFlight.promise.catch(() => false);
+          if (latestPlayKeyRef.current !== playKey) {
+            return false;
+          }
+        }
+
         logDebug(`playTrack: requested ${trackUri} at ${normalizedStartMs}ms.`);
 
         if (!tokenRef.current.trim()) {
@@ -888,7 +1026,7 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           return false;
         }
 
-        let targetDeviceId = deviceIdRef.current;
+        let targetDeviceId = preferredDeviceIdRef.current ?? deviceIdRef.current;
         if (!targetDeviceId) {
           logDebug("playTrack: no SDK device id yet; running initialize() (best effort).");
           const initialized = await initialize();
@@ -924,6 +1062,14 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           if (ok) {
             setError(null);
             logDebug(`playTrack: attempt ${attemptNumber} succeeded.`);
+            lastPlayedDeviceIdRef.current = routedDeviceId;
+            if (routedDeviceId !== sdkDeviceIdRef.current) {
+              setPlaybackIssue(null);
+            } else if (isIosRef.current) {
+              const audible = await waitForAudiblePlayback();
+              logDebug(`playTrack: audible=${audible ? "yes" : "no"}.`);
+              setPlaybackIssue(audible ? null : "tap-required");
+            }
             return { ok: true, status };
           }
 
@@ -937,17 +1083,22 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
           return { ok: false, status };
         };
 
-        const activated = await activateDevice(targetDeviceId);
-        if (!activated) {
-          logDebug("playTrack: activation failed; continuing with direct play fallback.");
-        }
+        // The transfer round trip is only needed when the music moves to another device. Skipping it
+        // for every following round makes songs start noticeably faster.
+        if (lastPlayedDeviceIdRef.current !== targetDeviceId) {
+          const activated = await activateDevice(targetDeviceId);
+          if (!activated) {
+            logDebug("playTrack: activation failed; continuing with direct play fallback.");
+          }
 
-        await sleep(220);
+          await sleep(220);
+        }
         const firstAttempt = await attemptPlay(1, targetDeviceId);
         if (firstAttempt.ok) {
           return true;
         }
 
+        lastPlayedDeviceIdRef.current = null;
         if (firstAttempt.status === 404) {
           logDebug("playTrack: device missing on play; attempting full reinitialize.");
           await initialize();
@@ -977,17 +1128,54 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
         return secondAttempt.ok;
       };
 
-      playTrackInFlightRef.current = runPlayTrack().finally(() => {
-        playTrackInFlightRef.current = null;
+      const promise = runPlayTrack().finally(() => {
+        if (playTrackInFlightRef.current?.promise === promise) {
+          playTrackInFlightRef.current = null;
+        }
       });
+      playTrackInFlightRef.current = { key: playKey, promise };
 
-      return playTrackInFlightRef.current;
+      return promise;
     },
-    [activateDevice, initialize, logAvailableDevices, logDebug, readSpotifyErrorDetail, resolvePlayableDeviceId, spotifyPut],
+    [
+      activateDevice,
+      initialize,
+      logAvailableDevices,
+      logDebug,
+      readSpotifyErrorDetail,
+      resolvePlayableDeviceId,
+      setPlaybackIssue,
+      spotifyPut,
+      waitForAudiblePlayback,
+    ],
+  );
+
+  /**
+   * Recovers from a blocked start. The song is already loaded but paused, so resuming it inside the
+   * tap is what iOS accepts; asking Spotify's servers to play again would be treated as autoplay.
+   */
+  const retryFromGesture = useCallback(
+    async (trackUri: string, startMs = 0) => {
+      const player = playerRef.current;
+      const usesBrowserPlayer = !preferredDeviceIdRef.current && Boolean(sdkDeviceIdRef.current);
+      if (usesBrowserPlayer && player?.resume && unlockFromGesture()) {
+        // Still inside the tap: no awaits before this line.
+        void player.resume().catch(() => undefined);
+        if (await waitForAudiblePlayback()) {
+          logDebug("retry: audio is playing after the tap.");
+          setPlaybackIssue(null);
+          return true;
+        }
+      }
+
+      await playTrack(trackUri, startMs);
+      return playbackIssueRef.current === null;
+    },
+    [logDebug, playTrack, setPlaybackIssue, unlockFromGesture, waitForAudiblePlayback],
   );
 
   const refreshDevices = useCallback(async () => {
-    await logAvailableDevices("manual refresh", { force: true });
+    return logAvailableDevices("manual refresh", { force: true });
   }, [logAvailableDevices]);
 
   const pause = useCallback(async () => {
@@ -1043,6 +1231,11 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       disconnect,
       refreshDevices,
       setPreferredDeviceId,
+      isOnWantedDevice,
+      playbackIssue,
+      isIos,
+      unlockFromGesture,
+      retryFromGesture,
     }),
     [
       availableDevices,
@@ -1058,6 +1251,11 @@ export function useSpotifyHostPlayer(accessToken: string): SpotifyHookResult {
       ready,
       refreshDevices,
       setPreferredDeviceId,
+      isOnWantedDevice,
+      playbackIssue,
+      isIos,
+      unlockFromGesture,
+      retryFromGesture,
     ],
   );
 }
