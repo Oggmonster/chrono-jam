@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "./+types/host-game";
 import { Link, useNavigate } from "react-router";
-import { ArrowLeft, FastForward, Home, RotateCcw, Volume2 } from "lucide-react";
+import { ArrowLeft, FastForward, Home, Loader2, RotateCcw, Volume2 } from "lucide-react";
 
 import {
   CatMascot,
@@ -33,10 +33,9 @@ export default function HostGame({ params }: Route.ComponentProps) {
   const roomId = params.roomId;
   const navigate = useNavigate();
   const room = useRoomState(roomId, "host");
-  const { state, round, remainingMs, controls } = room;
-  const { playTrack, stopGameMusic } = useHostAudio();
+  const { state, round, remainingMs, controls, synced } = room;
+  const { playTrack } = useHostAudio();
   const autoPlayedRef = useRef("");
-  const wasPlayingRef = useRef(false);
 
   const running = state.lifecycle === "running";
   const finished = state.lifecycle === "finished";
@@ -89,16 +88,12 @@ export default function HostGame({ params }: Route.ComponentProps) {
     };
   }, [playTrack, target]);
 
-  // The room was reset to the lobby from elsewhere: follow it.
+  // The game was ended, here or elsewhere. The lobby silences the music.
   useEffect(() => {
-    if (running || finished) {
-      wasPlayingRef.current = true;
-    } else if (wasPlayingRef.current) {
-      wasPlayingRef.current = false;
-      stopGameMusic();
+    if (synced && !running && !finished) {
       navigate(`/host/lobby/${roomId}`, { replace: true, viewTransition: true });
     }
-  }, [finished, navigate, roomId, running, stopGameMusic]);
+  }, [finished, navigate, roomId, running, synced]);
 
   useEffect(() => {
     window.scrollTo({ top: 0 });
@@ -270,15 +265,48 @@ export default function HostGame({ params }: Route.ComponentProps) {
               </div>
             </details>
 
-            <Button asChild variant="ghost" className="self-center">
-              <Link to={`/host/lobby/${roomId}`} viewTransition>
-                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
-                Back to lobby
-              </Link>
-            </Button>
+            <EndGameButton onEnd={controls.endGame} />
           </section>
         </div>
       </div>
     </GameLayout>
+  );
+}
+
+/** Ends the game for the whole room, so it asks once before doing it. */
+function EndGameButton({ onEnd }: { onEnd: () => Promise<boolean> }) {
+  const [step, setStep] = useState<"idle" | "confirm" | "ending" | "failed">("idle");
+
+  if (step === "idle") {
+    return (
+      <Button variant="ghost" className="self-center" onClick={() => setStep("confirm")}>
+        <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+        Back to lobby
+      </Button>
+    );
+  }
+
+  const end = async () => {
+    setStep("ending");
+    // On success the room turns into a lobby and this page follows it.
+    if (!(await onEnd())) {
+      setStep("failed");
+    }
+  };
+
+  return (
+    <GameCard className="animate-pop flex flex-col gap-3 p-4 text-center" role="alertdialog" aria-label="End the game?">
+      <p className="text-balance text-lg font-bold">
+        {step === "failed" ? "Couldn't reach the room. Try again?" : "End the game for everyone? Scores are cleared."}
+      </p>
+      <div className="flex flex-wrap justify-center gap-3">
+        <Button autoFocus onClick={() => void end()} disabled={step === "ending"}>
+          {step === "ending" ? <Loader2 className="h-5 w-5 animate-spin" aria-label="Ending" /> : "End game"}
+        </Button>
+        <Button variant="outline" onClick={() => setStep("idle")} disabled={step === "ending"}>
+          Keep playing
+        </Button>
+      </div>
+    </GameCard>
   );
 }

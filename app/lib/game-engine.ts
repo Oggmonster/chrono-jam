@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clampGameSongCount, defaultGameSongCount, parseGameSongCount } from "~/lib/game-settings";
 import { defaultPlaylistIds } from "~/lib/gamepack";
 import { mockRounds } from "~/lib/mock-room";
+import { noteServerTime, serverNowMs } from "~/lib/server-clock";
 import { buildTimelineEntries, clampTimelineInsertIndex, isTimelineInsertCorrect } from "~/lib/timeline";
 
 export type RoomRound = {
@@ -95,8 +96,15 @@ export type RoomState = {
 
 type RoomRole = "host" | "player";
 
+export const serverTimeHeader = "X-Server-Time";
+const REQUEST_TIMEOUT_MS = 6_000;
+const COMMAND_ATTEMPTS = 4;
+const COMMAND_RETRY_MS = 700;
+
 type RoomCommand =
-  | { type: "replace_state"; state: RoomState }
+  | { type: "start_game" }
+  | { type: "advance_phase"; phaseStartedAt: number; skip: boolean }
+  | { type: "end_game" }
   | { type: "upsert_participant"; participant: Pick<RoomParticipant, "id" | "name"> }
   | { type: "remove_participant"; participantId: string }
   | {
@@ -135,10 +143,12 @@ type RoomHookResult = {
   now: number;
   round: RoomRound;
   remainingMs: number;
+  /** False until the server's version of the room has arrived; until then `state` is a placeholder. */
+  synced: boolean;
   controls: {
-    startGame: () => void;
+    startGame: () => Promise<boolean>;
     skipPhase: () => void;
-    syncState: () => void;
+    endGame: () => Promise<boolean>;
     upsertParticipant: (participant: Pick<RoomParticipant, "id" | "name">) => void;
     removeParticipant: (participantId: string) => void;
     submitGuess: (
@@ -155,13 +165,11 @@ type RoomHookResult = {
     ) => void;
     updatePlaylistIds: (playlistIds: string[]) => void;
     updateGameSongCount: (songCount: number) => void;
-    applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) => Promise<void>;
+    applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) => Promise<boolean>;
   };
 };
 
 const phaseOrder: GamePhase[] = ["LISTEN", "REVEAL", "INTERMISSION"];
-const participantColors = ["#4ec7e0", "#f28d35", "#e45395", "#7bcf4b", "#7d6cfc", "#ff7f5c"];
-const participantStaleMs = 20_000;
 
 const phaseDurationsMs: Record<GamePhase, number> = {
   LISTEN: 45_000,
@@ -200,38 +208,66 @@ function apiRoomEventsPath(roomId: string) {
   return `/api/room/${encodeURIComponent(roomId)}/events`;
 }
 
-async function fetchRoomStateFromServer(roomId: string) {
-  const response = await fetch(apiRoomPath(roomId), {
-    method: "GET",
-    credentials: "same-origin",
-    headers: {
-      Accept: "application/json",
-    },
-  });
+/** A phone waking up can leave requests hanging forever, so every one gets a time limit. */
+async function requestRoomState(roomId: string, command?: RoomCommand) {
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+  const sentAt = Date.now();
 
-  if (!response.ok) {
-    throw new Error(`Room fetch failed (${response.status})`);
+  try {
+    const response = await fetch(apiRoomPath(roomId), {
+      method: command ? "POST" : "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: abort.signal,
+      headers: {
+        Accept: "application/json",
+        ...(command ? { "Content-Type": "application/json" } : {}),
+      },
+      body: command ? JSON.stringify(command) : undefined,
+    });
+    noteServerTime(Number(response.headers.get(serverTimeHeader)), sentAt, Date.now());
+
+    if (!response.ok) {
+      throw new Error(`Room request failed (${response.status})`);
+    }
+
+    return normalizeRoomState((await response.json()) as RoomState);
+  } finally {
+    clearTimeout(timeout);
   }
-
-  return normalizeRoomState((await response.json()) as RoomState);
 }
 
-async function postRoomCommand(roomId: string, command: RoomCommand) {
-  const response = await fetch(apiRoomPath(roomId), {
-    method: "POST",
-    credentials: "same-origin",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(command),
-  });
+function fetchRoomStateFromServer(roomId: string) {
+  return requestRoomState(roomId);
+}
 
-  if (!response.ok) {
-    throw new Error(`Room command failed (${response.status})`);
+function postRoomCommand(roomId: string, command: RoomCommand) {
+  return requestRoomState(roomId, command);
+}
+
+/** For commands that must not get lost to a short network drop. Returns null if it never got through. */
+async function postRoomCommandWithRetry(
+  roomId: string,
+  command: RoomCommand,
+  stillWanted: () => boolean = () => true,
+) {
+  for (let attempt = 0; attempt < COMMAND_ATTEMPTS && stillWanted(); attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_RETRY_MS));
+      if (!stillWanted()) {
+        return null;
+      }
+    }
+
+    try {
+      return await postRoomCommand(roomId, command);
+    } catch {
+      // Try again below.
+    }
   }
 
-  return normalizeRoomState((await response.json()) as RoomState);
+  return null;
 }
 
 function normalizeRoomState(state: RoomState): RoomState {
@@ -312,39 +348,6 @@ function normalizeRoomState(state: RoomState): RoomState {
   };
 }
 
-function shouldApplyRemoteState(current: RoomState, incoming: RoomState) {
-  if (incoming.updatedAt > current.updatedAt) {
-    return true;
-  }
-
-  if (incoming.updatedAt < current.updatedAt) {
-    return false;
-  }
-
-  return (
-    incoming.lifecycle !== current.lifecycle ||
-    incoming.phase !== current.phase ||
-    incoming.roundIndex !== current.roundIndex ||
-    incoming.phaseEndsAt !== current.phaseEndsAt ||
-    incoming.participants.length !== current.participants.length ||
-    incoming.allowedPlayerIds.join(",") !== current.allowedPlayerIds.join(",") ||
-    incoming.playlistIds.join(",") !== current.playlistIds.join(",") ||
-    incoming.gameSongCount !== current.gameSongCount ||
-    incoming.rounds.length !== current.rounds.length ||
-    incoming.rounds.map((round) => round.id).join(",") !== current.rounds.map((round) => round.id).join(",") ||
-    Object.keys(incoming.guessSubmissions).length !== Object.keys(current.guessSubmissions).length ||
-    Object.keys(incoming.timelineSubmissions).length !== Object.keys(current.timelineSubmissions).length ||
-    JSON.stringify(incoming.preloadReadiness) !== JSON.stringify(current.preloadReadiness) ||
-    incoming.timelineRoundIds.join(",") !== current.timelineRoundIds.join(",") ||
-    Object.keys(incoming.scores).length !== Object.keys(current.scores).length ||
-    Object.keys(incoming.roundBreakdowns).length !== Object.keys(current.roundBreakdowns).length
-  );
-}
-
-function colorForParticipantIndex(index: number) {
-  return participantColors[index % participantColors.length]!;
-}
-
 export function createLobbyState(roomId: string, at = nowMs()): RoomState {
   const rounds = fallbackRounds();
   return {
@@ -388,7 +391,11 @@ function withPhase(
 }
 
 export function startRoomGame(state: RoomState, at = nowMs()): RoomState {
-  const lockedPlayerIds = [...new Set(state.participants.map((participant) => participant.id))];
+  // Everyone who has joined the room may play, also those whose phone is asleep or in another app at
+  // the moment the host starts.
+  const lockedPlayerIds = [
+    ...new Set([...state.allowedPlayerIds, ...state.participants.map((participant) => participant.id)]),
+  ];
   return {
     ...withPhase(state, "LISTEN", 0, at, "running"),
     allowedPlayerIds: lockedPlayerIds,
@@ -431,124 +438,6 @@ export function advanceRoomPhase(state: RoomState, at = nowMs()): RoomState {
   }
 
   return withPhase(state, nextPhase, state.roundIndex, at, "running");
-}
-
-export function tickRoomState(state: RoomState, at = nowMs()): RoomState {
-  if (state.lifecycle !== "running" || at < state.phaseEndsAt) {
-    return state;
-  }
-
-  let next = state;
-  let guard = 0;
-
-  while (next.lifecycle === "running" && at >= next.phaseEndsAt && guard < 12) {
-    next = advanceRoomPhase(next, next.phaseEndsAt);
-    guard += 1;
-  }
-
-  return next;
-}
-
-function pruneStaleParticipants(roomState: RoomState, at = nowMs()) {
-  const nextParticipants = roomState.participants.filter(
-    (participant) => at - participant.lastSeenAt <= participantStaleMs,
-  );
-  const participantIds = new Set(nextParticipants.map((participant) => participant.id));
-  const nextPreloadReadinessEntries = Object.entries(roomState.preloadReadiness).filter(([playerId]) =>
-    participantIds.has(playerId),
-  );
-  const nextPreloadReadiness = Object.fromEntries(nextPreloadReadinessEntries) as Record<
-    string,
-    PreloadReadiness
-  >;
-
-  if (
-    nextParticipants.length === roomState.participants.length &&
-    nextPreloadReadinessEntries.length === Object.keys(roomState.preloadReadiness).length
-  ) {
-    return roomState;
-  }
-
-  return {
-    ...roomState,
-    participants: nextParticipants,
-    preloadReadiness: nextPreloadReadiness,
-    updatedAt: at,
-  };
-}
-
-function upsertParticipantInState(
-  roomState: RoomState,
-  participant: Pick<RoomParticipant, "id" | "name">,
-  at = nowMs(),
-) {
-  const participantId = participant.id.trim();
-  if (!participantId) {
-    return roomState;
-  }
-
-  const normalizedName = participant.name.trim();
-  if (!normalizedName) {
-    return roomState;
-  }
-
-  const existingIndex = roomState.participants.findIndex(({ id }) => id === participantId);
-  if (existingIndex >= 0) {
-    const existing = roomState.participants[existingIndex]!;
-    const shouldSkipUpdate = existing.name === normalizedName && at - existing.lastSeenAt < 2_000;
-    if (shouldSkipUpdate) {
-      return roomState;
-    }
-
-    const nextParticipants = [...roomState.participants];
-    nextParticipants[existingIndex] = {
-      ...existing,
-      name: normalizedName,
-      lastSeenAt: at,
-    };
-
-    return {
-      ...roomState,
-      participants: nextParticipants,
-      updatedAt: roomState.updatedAt,
-    };
-  }
-
-  if (roomState.lifecycle === "running" && !roomState.allowedPlayerIds.includes(participantId)) {
-    return roomState;
-  }
-
-  return {
-    ...roomState,
-    participants: [
-      ...roomState.participants,
-      {
-        id: participantId,
-        name: normalizedName,
-        color: colorForParticipantIndex(roomState.participants.length),
-        joinedAt: at,
-        lastSeenAt: at,
-      },
-    ],
-    allowedPlayerIds:
-      roomState.lifecycle === "lobby" && !roomState.allowedPlayerIds.includes(participantId)
-        ? [...roomState.allowedPlayerIds, participantId]
-        : roomState.allowedPlayerIds,
-    updatedAt: roomState.updatedAt,
-  };
-}
-
-function removeParticipantInState(roomState: RoomState, participantId: string, at = nowMs()) {
-  const nextParticipants = roomState.participants.filter(({ id }) => id !== participantId);
-  if (nextParticipants.length === roomState.participants.length) {
-    return roomState;
-  }
-
-  return {
-    ...roomState,
-    participants: nextParticipants,
-    updatedAt: roomState.updatedAt,
-  };
 }
 
 function guessSubmissionKey(playerId: string, roundId: string) {
@@ -800,164 +689,104 @@ function updateGameSongCountInState(roomState: RoomState, songCount: number) {
   };
 }
 
-function applyLobbySetupInState(
-  roomState: RoomState,
-  setup: { playlistIds: string[]; songCount: number },
-  at = nowMs(),
-): RoomState {
-  const sanitizedPlaylistIds = [
-    ...new Set(
-      setup.playlistIds
-        .map((playlistId) => playlistId.trim())
-        .filter((playlistId) => playlistId.length > 0),
-    ),
-  ];
-  const nextPlaylistIds = sanitizedPlaylistIds.length > 0 ? sanitizedPlaylistIds : [...defaultPlaylistIds];
-  const parsedSongCount = parseGameSongCount(setup.songCount);
-  // Not clamped to the current rounds: the server is about to draw a new set for this song count.
-  const nextGameSongCount = parsedSongCount ?? roomState.gameSongCount;
-
-  return {
-    ...roomState,
-    lifecycle: "lobby",
-    phase: "LISTEN",
-    roundIndex: 0,
-    phaseStartedAt: at,
-    phaseEndsAt: at,
-    guessSubmissions: {},
-    timelineSubmissions: {},
-    preloadReadiness: {},
-    playlistIds: nextPlaylistIds,
-    gameSongCount: nextGameSongCount,
-    timelineRoundIds: [],
-    scores: {},
-    roundBreakdowns: {},
-    updatedAt: at,
-  };
-}
-
 function getActiveRound(state: RoomState) {
   const rounds = state.rounds.length > 0 ? state.rounds : fallbackRounds();
   return rounds[Math.min(state.roundIndex, rounds.length - 1)]!;
 }
 
 export function useRoomState(roomId: string, role: RoomRole): RoomHookResult {
-  const [state, setState] = useState<RoomState>(() => createLobbyState(roomId));
-  const [now, setNow] = useState<number>(() => nowMs());
+  const [state, setState] = useState<RoomState>(() => createLobbyState(roomId, 0));
+  const [synced, setSynced] = useState(false);
+  const [now, setNow] = useState<number>(() => serverNowMs());
   const stateRef = useRef(state);
+  const advancingPhaseRef = useRef<number | null>(null);
+  const latestGuessRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
-  const sendStateToServer = useCallback((nextState: RoomState) => {
-    void postRoomCommand(roomId, { type: "replace_state", state: nextState }).catch(() => {
-      // Best-effort sync in dev mode.
-    });
-  }, [roomId]);
-
-  const syncRemoteIfNewer = useCallback((remoteState: RoomState) => {
-    setState((current) => (shouldApplyRemoteState(current, remoteState) ? remoteState : current));
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const load = async () => {
-      try {
-        const remote = await fetchRoomStateFromServer(roomId);
-        if (!cancelled) {
-          setState(remote);
-        }
-      } catch {
-        if (!cancelled && role === "host") {
-          const fallback = createLobbyState(roomId);
-          setState(fallback);
-          sendStateToServer(fallback);
-        }
-      }
-    };
-
-    void load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [role, roomId, sendStateToServer]);
-
-  useEffect(() => {
-    let disposed = false;
-    let fallbackInterval: number | null = null;
-    let eventSource: EventSource | null = null;
-
-    const poll = async () => {
-      try {
-        const remote = await fetchRoomStateFromServer(roomId);
-        syncRemoteIfNewer(remote);
-      } catch {
-        // Ignore transient polling failures.
-      }
-    };
-
-    const startFallbackPolling = () => {
-      if (fallbackInterval !== null) {
+  // The server stamps every change with a rising `updatedAt`, so "newer" never depends on the
+  // clocks of the phones. Local guesses keep the stamp they were based on.
+  const syncRemoteIfNewer = useCallback(
+    (remote: RoomState) => {
+      if (remote.roomId !== roomId) {
         return;
       }
 
-      fallbackInterval = window.setInterval(() => {
-        void poll();
-      }, 1_000);
-      void poll();
+      setState((current) =>
+        current.roomId !== remote.roomId || remote.updatedAt > current.updatedAt ? remote : current,
+      );
+      setSynced(true);
+    },
+    [roomId],
+  );
+
+  useEffect(() => {
+    let disposed = false;
+    let polling = false;
+
+    setSynced(false);
+    setState((current) => (current.roomId === roomId ? current : createLobbyState(roomId, 0)));
+
+    const poll = async () => {
+      if (polling) {
+        return;
+      }
+
+      polling = true;
+      try {
+        const remote = await fetchRoomStateFromServer(roomId);
+        if (!disposed) {
+          syncRemoteIfNewer(remote);
+        }
+      } catch {
+        // The next poll is a second away.
+      } finally {
+        polling = false;
+      }
     };
 
-    if (typeof window === "undefined" || !("EventSource" in window)) {
-      startFallbackPolling();
-      return () => {
-        if (fallbackInterval !== null) {
-          window.clearInterval(fallbackInterval);
-          fallbackInterval = null;
-        }
-      };
-    }
+    // Catch up at once when the phone returns from another app, instead of on the next tick.
+    const onReturn = () => {
+      if (document.visibilityState === "visible") {
+        void poll();
+      }
+    };
 
+    void poll();
     // Keep polling active even with SSE as a safety net for buffered/proxy-delayed streams.
-    startFallbackPolling();
-    eventSource = new EventSource(apiRoomEventsPath(roomId));
+    const pollTimer = window.setInterval(() => void poll(), 1_000);
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    window.addEventListener("online", onReturn);
 
-    eventSource.addEventListener("room_state", (event) => {
+    const eventSource = "EventSource" in window ? new EventSource(apiRoomEventsPath(roomId)) : null;
+    eventSource?.addEventListener("room_state", (event) => {
       if (disposed) {
         return;
       }
 
       try {
-        const remote = normalizeRoomState(JSON.parse((event as MessageEvent<string>).data) as RoomState);
-        syncRemoteIfNewer(remote);
+        syncRemoteIfNewer(normalizeRoomState(JSON.parse((event as MessageEvent<string>).data) as RoomState));
       } catch {
         // Ignore malformed events.
       }
     });
 
-    eventSource.onerror = () => {
-      if (!disposed) {
-        void poll();
-      }
-    };
-
     return () => {
       disposed = true;
-      if (fallbackInterval !== null) {
-        window.clearInterval(fallbackInterval);
-        fallbackInterval = null;
-      }
-      if (eventSource) {
-        eventSource.close();
-      }
+      window.clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("online", onReturn);
+      eventSource?.close();
     };
   }, [roomId, syncRemoteIfNewer]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setNow(nowMs());
+      setNow(serverNowMs());
     }, 250);
 
     return () => {
@@ -965,112 +794,93 @@ export function useRoomState(roomId: string, role: RoomRole): RoomHookResult {
     };
   }, []);
 
+  /** Asks the server for the next phase. Naming the current one makes repeated requests harmless. */
+  const advancePhase = useCallback(
+    async (skip: boolean) => {
+      const { lifecycle, phaseStartedAt } = stateRef.current;
+      if (lifecycle !== "running" || advancingPhaseRef.current === phaseStartedAt) {
+        return;
+      }
+
+      advancingPhaseRef.current = phaseStartedAt;
+      try {
+        syncRemoteIfNewer(await postRoomCommand(roomId, { type: "advance_phase", phaseStartedAt, skip }));
+      } catch {
+        // The host's clock below asks again.
+      } finally {
+        advancingPhaseRef.current = null;
+      }
+    },
+    [roomId, syncRemoteIfNewer],
+  );
+
+  // The host's page drives the clock, because that is where the music plays: while the host is away
+  // the game waits instead of running through songs nobody hears.
   useEffect(() => {
     if (role !== "host") {
       return;
     }
 
     const tickTimer = window.setInterval(() => {
-      setState((prevState) => {
-        const at = nowMs();
-        const phaseState = tickRoomState(prevState, at);
-        const nextState = pruneStaleParticipants(phaseState, at);
-        if (nextState !== prevState) {
-          sendStateToServer(nextState);
-        }
-        return nextState;
-      });
+      if (stateRef.current.lifecycle === "running" && serverNowMs() >= stateRef.current.phaseEndsAt) {
+        void advancePhase(false);
+      }
     }, 250);
 
     return () => {
       window.clearInterval(tickTimer);
     };
-  }, [role, sendStateToServer]);
+  }, [advancePhase, role]);
 
-  const controls = useMemo(
-    () => ({
-      startGame: () => {
-        if (role !== "host") {
-          return;
-        }
+  const controls = useMemo(() => {
+    const sendAsHost = async (command: RoomCommand) => {
+      if (role !== "host") {
+        return false;
+      }
 
-        setState((prevState) => {
-          const nextState = startRoomGame(prevState);
-          sendStateToServer(nextState);
-          return nextState;
-        });
-      },
+      const remote = await postRoomCommandWithRetry(roomId, command);
+      if (remote) {
+        syncRemoteIfNewer(remote);
+      }
+      return remote !== null;
+    };
+
+    return {
+      startGame: () => sendAsHost({ type: "start_game" }),
       skipPhase: () => {
-        if (role !== "host") {
-          return;
+        if (role === "host") {
+          void advancePhase(true);
         }
-        setState((prevState) => {
-          const nextState = advanceRoomPhase(prevState);
-          if (nextState !== prevState) {
-            sendStateToServer(nextState);
-          }
-          return nextState;
-        });
       },
-      syncState: () => {
-        if (role !== "host") {
-          return;
-        }
-
-        sendStateToServer(stateRef.current);
-      },
+      endGame: () => sendAsHost({ type: "end_game" }),
       upsertParticipant: (participant: Pick<RoomParticipant, "id" | "name">) => {
-        setState((prevState) => {
-          const nextState = upsertParticipantInState(prevState, participant);
-          if (nextState !== prevState) {
-            void postRoomCommand(roomId, {
-              type: "upsert_participant",
-              participant,
-            })
-              .then((remote) => {
-                syncRemoteIfNewer(remote);
-              })
-              .catch(() => {
-                // Best-effort in local dev.
-              });
-          }
-          return nextState;
-        });
+        // Always sent: this is also how the server knows the player is still around.
+        void postRoomCommand(roomId, { type: "upsert_participant", participant })
+          .then(syncRemoteIfNewer)
+          .catch(() => {
+            // The next heartbeat is seconds away.
+          });
       },
       removeParticipant: (participantId: string) => {
-        setState((prevState) => {
-          const nextState = removeParticipantInState(prevState, participantId);
-          if (nextState !== prevState) {
-            void postRoomCommand(roomId, {
-              type: "remove_participant",
-              participantId,
-            })
-              .then((remote) => {
-                syncRemoteIfNewer(remote);
-              })
-              .catch(() => {
-                // Best-effort in local dev.
-              });
-          }
-          return nextState;
-        });
+        void postRoomCommand(roomId, { type: "remove_participant", participantId })
+          .then(syncRemoteIfNewer)
+          .catch(() => {
+            // The server drops silent players from the lobby by itself.
+          });
       },
       submitGuess: (submission: Pick<GuessSubmission, "playerId" | "roundId" | "trackId" | "artistId">) => {
-        setState((prevState) => {
-          const nextState = submitGuessInState(prevState, submission);
-          if (nextState !== prevState) {
-            void postRoomCommand(roomId, {
-              type: "submit_guess",
-              submission,
-            })
-              .then((remote) => {
-                syncRemoteIfNewer(remote);
-              })
-              .catch(() => {
-                // Best-effort in local dev.
-              });
+        const guessNumber = latestGuessRef.current + 1;
+        latestGuessRef.current = guessNumber;
+        setState((prevState) => submitGuessInState(prevState, submission));
+        // A retry must never overwrite an answer the player has changed since.
+        void postRoomCommandWithRetry(
+          roomId,
+          { type: "submit_guess", submission },
+          () => latestGuessRef.current === guessNumber,
+        ).then((remote) => {
+          if (remote && latestGuessRef.current === guessNumber) {
+            syncRemoteIfNewer(remote);
           }
-          return nextState;
         });
       },
       submitTimeline: (submission: Pick<TimelineSubmission, "playerId" | "roundId" | "insertIndex">) => {
@@ -1148,23 +958,11 @@ export function useRoomState(roomId: string, role: RoomRole): RoomHookResult {
             // Best-effort in local dev.
           });
       },
-      applyLobbySetup: async (setup: { playlistIds: string[]; songCount: number }) => {
-        if (role !== "host") {
-          return;
-        }
-
-        setState((prevState) => applyLobbySetupInState(prevState, setup));
-        try {
-          // Always take the server's answer: it holds the freshly drawn rounds, and a host phone
-          // whose clock runs ahead would otherwise discard it as "older".
-          setState(await postRoomCommand(roomId, { type: "apply_lobby_setup", setup }));
-        } catch {
-          // Best-effort in local dev.
-        }
-      },
-    }),
-    [role, roomId, sendStateToServer, syncRemoteIfNewer],
-  );
+      // Not applied locally first: the server draws the songs.
+      applyLobbySetup: (setup: { playlistIds: string[]; songCount: number }) =>
+        sendAsHost({ type: "apply_lobby_setup", setup }),
+    };
+  }, [advancePhase, role, roomId, syncRemoteIfNewer]);
 
   const round = getActiveRound(state);
   const remainingMs = state.lifecycle === "running" ? Math.max(0, state.phaseEndsAt - now) : 0;
@@ -1174,6 +972,7 @@ export function useRoomState(roomId: string, role: RoomRole): RoomHookResult {
     now,
     round,
     remainingMs,
+    synced,
     controls,
   };
 }

@@ -3,6 +3,7 @@ import {
   loadRoundsForPlaylistIds,
   type PlaylistRound,
 } from "~/lib/playlist-rounds.server";
+import { advanceRoomPhase, startRoomGame } from "~/lib/game-engine";
 import {
   clampGameSongCount,
   defaultGameSongCount,
@@ -138,16 +139,21 @@ function notifyRoomSubscribers(roomId: string, state: StoredRoomState) {
 
 function setStoredRoomState(
   roomId: string,
-  state: StoredRoomState,
+  nextState: StoredRoomState,
   options: { notify?: boolean } = {},
 ): StoredRoomState {
   const { notify = true } = options;
   const store = roomStore();
   const previous = store.get(roomId);
-  if (previous === state) {
-    return state;
+  if (previous === nextState) {
+    return nextState;
   }
 
+  // Clients order updates by this stamp, so two changes in the same millisecond still need to differ.
+  const state =
+    previous && nextState.updatedAt <= previous.updatedAt
+      ? { ...nextState, updatedAt: previous.updatedAt + 1 }
+      : nextState;
   store.set(roomId, state);
   if (notify) {
     notifyRoomSubscribers(roomId, state);
@@ -155,8 +161,12 @@ function setStoredRoomState(
   return state;
 }
 
-function colorForParticipantIndex(index: number) {
-  return participantColors[index % participantColors.length]!;
+/** The first colour nobody has yet, or a repeat once they have all been handed out. */
+function pickParticipantColor(participants: StoredParticipant[]) {
+  const taken = new Set(participants.map((participant) => participant.color));
+  return (
+    participantColors.find((color) => !taken.has(color)) ?? participantColors[participants.length % participantColors.length]!
+  );
 }
 
 function randomSampleRounds(rounds: PlaylistRound[], count: number) {
@@ -252,244 +262,12 @@ export function createStoredRoomState(roomId: string, at = nowMs()): StoredRoomS
   };
 }
 
-function sanitizeState(roomId: string, incoming: unknown): StoredRoomState {
-  if (typeof incoming !== "object" || incoming === null) {
-    return createStoredRoomState(roomId);
-  }
-
-  const state = incoming as Partial<StoredRoomState>;
-  const at = nowMs();
-  const lifecycle: RoomLifecycle =
-    state.lifecycle === "running" || state.lifecycle === "finished" ? state.lifecycle : "lobby";
-  const phase: GamePhase = state.phase === "REVEAL" || state.phase === "INTERMISSION" ? state.phase : "LISTEN";
-
-  const participants = Array.isArray(state.participants)
-    ? state.participants
-        .filter(
-          (participant): participant is StoredParticipant =>
-            typeof participant.id === "string" &&
-            typeof participant.name === "string" &&
-            typeof participant.color === "string" &&
-            typeof participant.joinedAt === "number",
-        )
-        .map((participant) => ({
-          ...participant,
-          lastSeenAt: typeof participant.lastSeenAt === "number" ? participant.lastSeenAt : participant.joinedAt,
-        }))
-    : [];
-
-  const allowedPlayerIds = Array.isArray(state.allowedPlayerIds)
-    ? [
-        ...new Set(
-          state.allowedPlayerIds.filter(
-            (id): id is string => typeof id === "string" && id.trim().length > 0,
-          ),
-        ),
-      ]
-    : [];
-
-  const guessSubmissionsEntries = state.guessSubmissions;
-  const guessSubmissions: Record<string, StoredGuessSubmission> = {};
-  if (guessSubmissionsEntries && typeof guessSubmissionsEntries === "object") {
-    for (const [key, value] of Object.entries(guessSubmissionsEntries)) {
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof value.playerId === "string" &&
-        typeof value.roundId === "string" &&
-        typeof value.trackId === "string" &&
-        typeof value.artistId === "string" &&
-        typeof value.submittedAt === "number"
-      ) {
-        guessSubmissions[key] = {
-          playerId: value.playerId,
-          roundId: value.roundId,
-          trackId: value.trackId,
-          artistId: value.artistId,
-          submittedAt: value.submittedAt,
-        };
-      }
-    }
-  }
-
-  const timelineSubmissionsEntries = state.timelineSubmissions;
-  const timelineSubmissions: Record<string, StoredTimelineSubmission> = {};
-  if (timelineSubmissionsEntries && typeof timelineSubmissionsEntries === "object") {
-    for (const [key, value] of Object.entries(timelineSubmissionsEntries)) {
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof value.playerId === "string" &&
-        typeof value.roundId === "string" &&
-        typeof value.insertIndex === "number" &&
-        typeof value.submittedAt === "number"
-      ) {
-        timelineSubmissions[key] = {
-          playerId: value.playerId,
-          roundId: value.roundId,
-          insertIndex: value.insertIndex,
-          submittedAt: value.submittedAt,
-        };
-      }
-    }
-  }
-
-  const preloadReadinessEntries = state.preloadReadiness;
-  const preloadReadiness: Record<string, StoredPreloadReadiness> = {};
-  if (preloadReadinessEntries && typeof preloadReadinessEntries === "object") {
-    for (const [key, value] of Object.entries(preloadReadinessEntries)) {
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        typeof value.playerId === "string" &&
-        typeof value.gamePackLoaded === "boolean" &&
-        typeof value.autocompleteLoaded === "boolean"
-      ) {
-        preloadReadiness[key] = {
-          playerId: value.playerId,
-          gamePackLoaded: value.gamePackLoaded,
-          autocompleteLoaded: value.autocompleteLoaded,
-          gamePackHash: typeof value.gamePackHash === "string" ? value.gamePackHash : "",
-          updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : at,
-        };
-      }
-    }
-  }
-
-  const playlistIds = Array.isArray(state.playlistIds)
-    ? resolveRoomPlaylistIds(
-        state.playlistIds
-          .filter((playlistId): playlistId is string => typeof playlistId === "string")
-          .map((playlistId) => playlistId.trim())
-          .filter((playlistId) => playlistId.length > 0),
-      )
-    : resolveRoomPlaylistIds([]);
-  const requestedGameSongCount =
-    parseGameSongCount((state as { gameSongCount?: unknown }).gameSongCount) ??
-    (Array.isArray(state.rounds) ? parseGameSongCount(state.rounds.length) : null) ??
-    defaultGameSongCount;
-  const preferredRoundIds = Array.isArray(state.rounds)
-    ? state.rounds
-        .map((round) => (typeof round?.id === "string" ? round.id.trim() : ""))
-        .filter((roundId) => roundId.length > 0)
-    : [];
-  const { rounds, gameSongCount } = buildRoomRounds(playlistIds, requestedGameSongCount, {
-    preferredRoundIds,
-  });
-  const roundIdSet = new Set(rounds.map((round) => round.id));
-
-  const timelineRoundIds = Array.isArray(state.timelineRoundIds)
-    ? state.timelineRoundIds.filter(
-        (roundId): roundId is string =>
-          typeof roundId === "string" && roundId.length > 0 && roundIdSet.has(roundId),
-      )
-    : [];
-
-  const scoresEntries = state.scores;
-  const scores: Record<string, number> = {};
-  if (scoresEntries && typeof scoresEntries === "object") {
-    for (const [playerId, points] of Object.entries(scoresEntries)) {
-      if (typeof points === "number" && Number.isFinite(points)) {
-        scores[playerId] = points;
-      }
-    }
-  }
-
-  const roundBreakdownsEntries = state.roundBreakdowns;
-  const roundBreakdowns: Record<string, StoredRoundBreakdown> = {};
-  if (roundBreakdownsEntries && typeof roundBreakdownsEntries === "object") {
-    for (const [roundId, rawBreakdown] of Object.entries(roundBreakdownsEntries)) {
-      if (
-        typeof rawBreakdown !== "object" ||
-        rawBreakdown === null ||
-        typeof rawBreakdown.roundId !== "string" ||
-        typeof rawBreakdown.resolvedAt !== "number" ||
-        typeof rawBreakdown.players !== "object" ||
-        rawBreakdown.players === null
-      ) {
-        continue;
-      }
-
-      const players: Record<string, StoredRoundPlayerBreakdown> = {};
-      for (const [playerId, rawPlayerBreakdown] of Object.entries(rawBreakdown.players)) {
-        const speedPoints =
-          typeof rawPlayerBreakdown === "object" &&
-          rawPlayerBreakdown !== null &&
-          typeof rawPlayerBreakdown.points === "object" &&
-          rawPlayerBreakdown.points !== null &&
-          typeof rawPlayerBreakdown.points.speed === "number"
-            ? rawPlayerBreakdown.points.speed
-            : 0;
-        if (
-          typeof rawPlayerBreakdown !== "object" ||
-          rawPlayerBreakdown === null ||
-          typeof rawPlayerBreakdown.playerId !== "string" ||
-          typeof rawPlayerBreakdown.guessCorrect !== "object" ||
-          rawPlayerBreakdown.guessCorrect === null ||
-          typeof rawPlayerBreakdown.guessCorrect.track !== "boolean" ||
-          typeof rawPlayerBreakdown.guessCorrect.artist !== "boolean" ||
-          typeof rawPlayerBreakdown.timelineCorrect !== "boolean" ||
-          typeof rawPlayerBreakdown.points !== "object" ||
-          rawPlayerBreakdown.points === null ||
-          typeof rawPlayerBreakdown.points.track !== "number" ||
-          typeof rawPlayerBreakdown.points.artist !== "number" ||
-          typeof rawPlayerBreakdown.points.timeline !== "number" ||
-          typeof rawPlayerBreakdown.points.total !== "number"
-        ) {
-          continue;
-        }
-
-        players[playerId] = {
-          playerId: rawPlayerBreakdown.playerId,
-          guessCorrect: {
-            track: rawPlayerBreakdown.guessCorrect.track,
-            artist: rawPlayerBreakdown.guessCorrect.artist,
-          },
-          timelineCorrect: rawPlayerBreakdown.timelineCorrect,
-          points: {
-            track: rawPlayerBreakdown.points.track,
-            artist: rawPlayerBreakdown.points.artist,
-            timeline: rawPlayerBreakdown.points.timeline,
-            speed: speedPoints,
-            total: rawPlayerBreakdown.points.total,
-          },
-        };
-      }
-
-      roundBreakdowns[roundId] = {
-        roundId: rawBreakdown.roundId,
-        resolvedAt: rawBreakdown.resolvedAt,
-        players,
-      };
-    }
-  }
-
-  const parsedRoundIndex = Number.isFinite(Number(state.roundIndex)) ? Math.floor(Number(state.roundIndex)) : 0;
-  const maxRoundIndex = Math.max(0, rounds.length - 1);
-
-  return {
-    roomId,
-    lifecycle,
-    phase,
-    roundIndex: Math.max(0, Math.min(maxRoundIndex, parsedRoundIndex)),
-    phaseStartedAt: Number(state.phaseStartedAt ?? at),
-    phaseEndsAt: Number(state.phaseEndsAt ?? at),
-    updatedAt: Number(state.updatedAt ?? at),
-    participants,
-    allowedPlayerIds,
-    guessSubmissions,
-    timelineSubmissions,
-    preloadReadiness,
-    playlistIds,
-    gameSongCount,
-    rounds,
-    timelineRoundIds,
-    scores,
-    roundBreakdowns,
-  };
-}
-
+/** Only the lobby forgets silent players. During a game they keep their place, colour and score. */
 function pruneStaleParticipants(roomState: StoredRoomState, at = nowMs()): StoredRoomState {
+  if (roomState.lifecycle !== "lobby") {
+    return roomState;
+  }
+
   const nextParticipants = roomState.participants.filter(
     (participant) => at - participant.lastSeenAt <= participantStaleMs,
   );
@@ -696,12 +474,6 @@ export function getRoomState(roomId: string): StoredRoomState {
   return ensureRoomState(roomId);
 }
 
-export function replaceRoomState(roomId: string, incoming: unknown): StoredRoomState {
-  const sanitized = sanitizeState(roomId, incoming);
-  const next = pruneStaleParticipants(sanitized);
-  return setStoredRoomState(roomId, next);
-}
-
 export function upsertParticipant(roomId: string, participant: { id: string; name: string }): StoredRoomState {
   const base = ensureRoomState(roomId, { notifyOnPrune: false });
   const participantId = participant.id.trim();
@@ -749,7 +521,7 @@ export function upsertParticipant(roomId: string, participant: { id: string; nam
       {
         id: participantId,
         name: normalizedName,
-        color: colorForParticipantIndex(base.participants.length),
+        color: pickParticipantColor(base.participants),
         joinedAt: at,
         lastSeenAt: at,
       },
@@ -765,6 +537,11 @@ export function upsertParticipant(roomId: string, participant: { id: string; nam
 
 export function removeParticipant(roomId: string, participantId: string): StoredRoomState {
   const base = ensureRoomState(roomId, { notifyOnPrune: false });
+  // Reloading the page mid-game also ends up here, and must not cost the player their place.
+  if (base.lifecycle !== "lobby") {
+    return base;
+  }
+
   const nextParticipants = base.participants.filter((participant) => participant.id !== participantId);
   if (nextParticipants.length === base.participants.length) {
     return base;
@@ -1009,11 +786,51 @@ export function updateRoomGameSongCount(roomId: string, songCount: number): Stor
   return setStoredRoomState(roomId, nextState);
 }
 
+export function startGame(roomId: string): StoredRoomState {
+  const base = ensureRoomState(roomId, { notifyOnPrune: false });
+  return base.lifecycle === "lobby" ? setStoredRoomState(roomId, startRoomGame(base, nowMs())) : base;
+}
+
+/**
+ * Moves on from the phase that began at `phaseStartedAt`. A late or repeated request names a phase
+ * that is already over and changes nothing.
+ */
+export function advancePhase(
+  roomId: string,
+  { phaseStartedAt, skip }: { phaseStartedAt: number; skip: boolean },
+): StoredRoomState {
+  const base = ensureRoomState(roomId, { notifyOnPrune: false });
+  const at = nowMs();
+  if (base.lifecycle !== "running" || base.phaseStartedAt !== phaseStartedAt || (!skip && at < base.phaseEndsAt)) {
+    return base;
+  }
+
+  // Phases are told apart by their start time.
+  return setStoredRoomState(roomId, advanceRoomPhase(base, Math.max(at, base.phaseStartedAt + 1)));
+}
+
+/** Takes everyone back to the lobby with the same setup and newly drawn songs. */
+export function endGame(roomId: string): StoredRoomState {
+  const base = ensureRoomState(roomId, { notifyOnPrune: false });
+  return base.lifecycle === "lobby"
+    ? base
+    : resetToLobby(roomId, base, { playlistIds: base.playlistIds, songCount: base.gameSongCount });
+}
+
 export function applyRoomLobbySetup(
   roomId: string,
   setup: { playlistIds: string[]; songCount: number },
 ): StoredRoomState {
   const base = ensureRoomState(roomId, { notifyOnPrune: false });
+  // A lobby left open in another tab must not end a running game.
+  return base.lifecycle === "running" ? base : resetToLobby(roomId, base, setup);
+}
+
+function resetToLobby(
+  roomId: string,
+  base: StoredRoomState,
+  setup: { playlistIds: string[]; songCount: number },
+): StoredRoomState {
   const sanitizedPlaylistIds = [
     ...new Set(
       setup.playlistIds

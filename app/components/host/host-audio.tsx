@@ -58,6 +58,7 @@ function useHostAudioState() {
   const [soundCheck, setSoundCheck] = useState<SoundCheck>("idle");
   const [phoneAppStatus, setPhoneAppStatus] = useState<PhoneAppStatus>("idle");
   const [failedRetries, setFailedRetries] = useState(0);
+  const usesPhoneApp = phoneAppStatus === "connected" && Boolean(preferredDeviceId);
   const unlockedRef = useRef(false);
   const nowPlayingRef = useRef<"game" | "check" | null>(null);
   const lastTrackRef = useRef<{ uri: string; startMs: number } | null>(null);
@@ -154,9 +155,13 @@ function useHostAudioState() {
       if (ok && lastTrackRef.current?.uri === track.uri) {
         startedTrackRef.current = track;
       }
+      if (ok && nowPlayingRef.current === null && !usesPhoneApp) {
+        // The game was ended while the song was on its way.
+        void pause();
+      }
       return ok;
     },
-    [isOnWantedDevice, playOnSpotify],
+    [isOnWantedDevice, pause, playOnSpotify, usesPhoneApp],
   );
 
   const playTrack = useCallback(
@@ -181,8 +186,6 @@ function useHostAudioState() {
       await startGameTrack(track);
     }
   }, [isOnWantedDevice, startGameTrack]);
-
-  const usesPhoneApp = phoneAppStatus === "connected" && Boolean(preferredDeviceId);
 
   /** Stops music left over from a game. The phone app keeps playing, or iOS would suspend it. */
   const stopGameMusic = useCallback(() => {

@@ -1,9 +1,13 @@
 import type { Route } from "./+types/api-room";
+import { serverTimeHeader } from "~/lib/game-engine";
 import {
+  advancePhase,
   applyRoomLobbySetup,
+  endGame,
   getRoomState,
   removeParticipant,
-  replaceRoomState,
+  startGame,
+  type StoredRoomState,
   updateRoomGameSongCount,
   updateRoomPlaylistIds,
   upsertPreloadReadiness,
@@ -13,7 +17,9 @@ import {
 } from "~/lib/room-store.server";
 
 type RoomCommand =
-  | { type: "replace_state"; state: unknown }
+  | { type: "start_game" }
+  | { type: "advance_phase"; phaseStartedAt: number; skip: boolean }
+  | { type: "end_game" }
   | { type: "upsert_participant"; participant: { id: string; name: string } }
   | { type: "remove_participant"; participantId: string }
   | {
@@ -49,13 +55,19 @@ type RoomCommand =
       };
     };
 
+function roomResponse(state: StoredRoomState) {
+  return Response.json(state, {
+    headers: { "Cache-Control": "no-store", [serverTimeHeader]: String(Date.now()) },
+  });
+}
+
 export async function loader({ params }: Route.LoaderArgs) {
   const roomId = params.roomId;
   if (!roomId) {
     return new Response("Missing room id", { status: 400 });
   }
 
-  return Response.json(getRoomState(roomId));
+  return roomResponse(getRoomState(roomId));
 }
 
 export async function action({ request, params }: Route.ActionArgs) {
@@ -76,20 +88,27 @@ export async function action({ request, params }: Route.ActionArgs) {
   }
 
   switch (command.type) {
-    case "replace_state":
-      return Response.json(replaceRoomState(roomId, command.state));
+    case "start_game":
+      return roomResponse(startGame(roomId));
+    case "advance_phase":
+      if (typeof command.phaseStartedAt !== "number" || typeof command.skip !== "boolean") {
+        return new Response("Invalid phase payload", { status: 400 });
+      }
+      return roomResponse(advancePhase(roomId, command));
+    case "end_game":
+      return roomResponse(endGame(roomId));
     case "upsert_participant": {
       const participant = command.participant;
       if (!participant || typeof participant.id !== "string" || typeof participant.name !== "string") {
         return new Response("Invalid participant payload", { status: 400 });
       }
-      return Response.json(upsertParticipant(roomId, participant));
+      return roomResponse(upsertParticipant(roomId, participant));
     }
     case "remove_participant":
       if (!command.participantId || typeof command.participantId !== "string") {
         return new Response("Invalid participant id", { status: 400 });
       }
-      return Response.json(removeParticipant(roomId, command.participantId));
+      return roomResponse(removeParticipant(roomId, command.participantId));
     case "submit_guess": {
       const submission = command.submission;
       if (
@@ -101,7 +120,7 @@ export async function action({ request, params }: Route.ActionArgs) {
       ) {
         return new Response("Invalid guess submission payload", { status: 400 });
       }
-      return Response.json(upsertGuessSubmission(roomId, submission));
+      return roomResponse(upsertGuessSubmission(roomId, submission));
     }
     case "submit_timeline": {
       const submission = command.submission;
@@ -113,7 +132,7 @@ export async function action({ request, params }: Route.ActionArgs) {
       ) {
         return new Response("Invalid timeline submission payload", { status: 400 });
       }
-      return Response.json(upsertTimelineSubmission(roomId, submission));
+      return roomResponse(upsertTimelineSubmission(roomId, submission));
     }
     case "update_preload": {
       const readiness = command.readiness;
@@ -126,19 +145,19 @@ export async function action({ request, params }: Route.ActionArgs) {
       ) {
         return new Response("Invalid preload readiness payload", { status: 400 });
       }
-      return Response.json(upsertPreloadReadiness(roomId, readiness));
+      return roomResponse(upsertPreloadReadiness(roomId, readiness));
     }
     case "update_playlist_ids": {
       if (!Array.isArray(command.playlistIds)) {
         return new Response("Invalid playlist ids payload", { status: 400 });
       }
-      return Response.json(updateRoomPlaylistIds(roomId, command.playlistIds));
+      return roomResponse(updateRoomPlaylistIds(roomId, command.playlistIds));
     }
     case "update_game_song_count": {
       if (typeof command.songCount !== "number") {
         return new Response("Invalid game song count payload", { status: 400 });
       }
-      return Response.json(updateRoomGameSongCount(roomId, command.songCount));
+      return roomResponse(updateRoomGameSongCount(roomId, command.songCount));
     }
     case "apply_lobby_setup": {
       const setup = command.setup;
@@ -149,7 +168,7 @@ export async function action({ request, params }: Route.ActionArgs) {
       ) {
         return new Response("Invalid lobby setup payload", { status: 400 });
       }
-      return Response.json(applyRoomLobbySetup(roomId, setup));
+      return roomResponse(applyRoomLobbySetup(roomId, setup));
     }
     default:
       return new Response("Unsupported command", { status: 400 });

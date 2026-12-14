@@ -41,6 +41,7 @@ type GuessFieldName = "track" | "artist";
 
 const HURRY_SECONDS = 10;
 const OWN_EDIT_GRACE_MS = 2_500;
+const HOST_AWAY_MS = 4_000;
 
 const verdicts = {
   2: { title: "Nailed it!", scene: "win", cat: "celebrate" },
@@ -52,7 +53,7 @@ export default function PlayGame({ params }: Route.ComponentProps) {
   const roomId = params.roomId;
   const navigate = useNavigate();
   const room = useRoomState(roomId, "player");
-  const { state, round, remainingMs } = room;
+  const { state, round, remainingMs, synced } = room;
   const [playerSession, setPlayerSession] = useState<PlayerSession | null>(null);
   usePlayerPresence(playerSession, room.controls);
 
@@ -78,7 +79,6 @@ export default function PlayGame({ params }: Route.ComponentProps) {
   const [pendingGuess, setPendingGuess] = useState<PendingGuess | null>(null);
   const trackInputRef = useRef<HTMLInputElement | null>(null);
   const artistInputRef = useRef<HTMLInputElement | null>(null);
-  const wasPlayingRef = useRef(false);
 
   const running = state.lifecycle === "running";
   const finished = state.lifecycle === "finished";
@@ -146,14 +146,12 @@ export default function PlayGame({ params }: Route.ComponentProps) {
     window.scrollTo({ top: 0 });
   }, [listening, state.phase, state.lifecycle]);
 
-  // The host started a new game: wait in the lobby with everyone else.
+  // The room is back in the lobby: wait there with everyone else.
   useEffect(() => {
-    if (running || finished) {
-      wasPlayingRef.current = true;
-    } else if (wasPlayingRef.current) {
+    if (synced && !running && !finished) {
       navigate(`/play/lobby/${roomId}`, { replace: true, viewTransition: true });
     }
-  }, [finished, navigate, roomId, running]);
+  }, [finished, navigate, roomId, running, synced]);
 
   // Adopt what the server has, e.g. after reloading the page mid-song.
   useEffect(() => {
@@ -242,6 +240,8 @@ export default function PlayGame({ params }: Route.ComponentProps) {
   const seconds = Math.ceil(remainingMs / 1000);
   const progress = running ? (remainingMs / phaseDurations[state.phase]) * 100 : 0;
   const urgent = listening && seconds <= HURRY_SECONDS;
+  // Time is up but the host's phone, which runs the game, hasn't moved on.
+  const hostAway = running && room.now - state.phaseEndsAt > HOST_AWAY_MS;
   const isLastRound = state.roundIndex >= state.rounds.length - 1;
   const bothLocked = Boolean(selectedTrack && selectedArtist);
   const trackCorrect = Boolean(myBreakdown?.guessCorrect.track);
@@ -330,14 +330,15 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                 {seconds}
               </p>
               <p className="mt-1 text-balance text-lg font-semibold leading-tight">
-                {urgent ? "Hurry, lock it in!" : "What's this song?"}
+                {hostAway ? "Waiting for the host" : urgent ? "Hurry, lock it in!" : "What's this song?"}
               </p>
               <Equalizer bars={7} className={cn("mt-3 h-8 max-w-32", urgent ? "text-white" : "text-mint")} />
             </div>
           </section>
 
           {eligible ? (
-            <section className="flex flex-col gap-4">
+            // The extra space lets a field scroll all the way up while the keyboard covers half the screen.
+            <section className={cn("flex flex-col gap-4", focusedField && "pointer-coarse:pb-[100dvh]")}>
               <GuessField
                 id="track-guess"
                 label="Song"

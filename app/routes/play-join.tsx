@@ -1,11 +1,12 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { Route } from "./+types/play-join";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Dices, Loader2 } from "lucide-react";
 
 import { CatMascot, GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { pickNameIdea } from "~/lib/name-ideas";
 import { createPlayerId, getPlayerSession, savePlayerSession } from "~/lib/player-session";
 import { normalizeRoomCode } from "~/lib/room-code";
 
@@ -22,8 +23,14 @@ export default function PlayJoin() {
   const [roomCode, setRoomCode] = useState(invitedRoom);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const [playerName, setPlayerName] = useState("");
+  // Picked after loading: the server would draw a different name than the browser.
+  const [nameIdea, setNameIdea] = useState("");
   const [joinError, setJoinError] = useState("");
   const [joining, setJoining] = useState(false);
+
+  useEffect(() => {
+    setNameIdea(pickNameIdea());
+  }, []);
 
   useEffect(() => {
     setPlayerName((current) => current || (window.localStorage.getItem(lastNameKey) ?? ""));
@@ -35,7 +42,7 @@ export default function PlayJoin() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const normalized = normalizeRoomCode(roomCode);
-    const trimmedName = playerName.trim();
+    const trimmedName = playerName.trim() || nameIdea;
     if (!normalized) {
       return;
     }
@@ -109,22 +116,41 @@ export default function PlayJoin() {
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-lg font-bold">
-              Your name
-              <Input
-                ref={nameInputRef}
-                value={playerName}
-                onChange={(event) => {
-                  setPlayerName(event.target.value);
-                  setJoinError("");
-                }}
-                placeholder="Alex"
-                maxLength={20}
-                autoComplete="given-name"
-                enterKeyHint="go"
-                className="h-14 text-xl"
-              />
-            </label>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="player-name" className="text-lg font-bold">
+                Your name
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  id="player-name"
+                  ref={nameInputRef}
+                  value={playerName}
+                  onChange={(event) => {
+                    setPlayerName(event.target.value);
+                    setJoinError("");
+                  }}
+                  placeholder={nameIdea}
+                  maxLength={20}
+                  autoComplete="given-name"
+                  enterKeyHint="go"
+                  className="h-14 min-w-0 flex-1 text-xl"
+                />
+                <Button
+                  type="button"
+                  variant="accent"
+                  aria-label="Suggest a name"
+                  className="h-14 w-14 shrink-0 px-0"
+                  onClick={() => {
+                    const idea = pickNameIdea(playerName || nameIdea);
+                    setNameIdea(idea);
+                    setPlayerName(idea);
+                    setJoinError("");
+                  }}
+                >
+                  <Dices key={nameIdea} className="animate-pop h-7 w-7" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
 
             {joinError ? (
               <p role="alert" className="animate-shake font-semibold text-destructive">
@@ -132,7 +158,7 @@ export default function PlayJoin() {
               </p>
             ) : null}
 
-            <Button type="submit" size="xl" className="mt-1" disabled={!roomCode.trim() || !playerName.trim() || joining}>
+            <Button type="submit" size="xl" className="mt-1" disabled={!roomCode.trim() || !(playerName.trim() || nameIdea) || joining}>
               {joining ? <Loader2 className="h-7 w-7 animate-spin" aria-label="Joining" /> : "Let's go"}
             </Button>
           </form>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Lock, X } from "lucide-react";
 
 import { Input } from "~/components/ui/input";
@@ -7,6 +7,49 @@ import type { CatalogAutocompletePack } from "~/lib/gamepack";
 import { cn } from "~/lib/utils";
 
 const MIN_QUERY_LENGTH = 2;
+const SCREEN_MARGIN_PX = 10;
+const LIST_MAX_PX = 224;
+const LIST_MIN_PX = 112;
+
+/**
+ * Moves the field to the top of what is visible above the on-screen keyboard and fits the list in
+ * the space below it. iOS only scrolls when the input itself is covered, never for the list.
+ */
+function useRoomForSuggestions(active: boolean) {
+  const fieldRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!active || !viewport || !window.matchMedia("(pointer: coarse)").matches) {
+      return;
+    }
+
+    const align = () => {
+      const field = fieldRef.current;
+      if (!field) {
+        return;
+      }
+
+      const { top, height } = field.getBoundingClientRect();
+      const listSpace = viewport.height - height - SCREEN_MARGIN_PX * 3;
+      field.style.setProperty("--list-max", `${Math.max(LIST_MIN_PX, Math.min(LIST_MAX_PX, listSpace))}px`);
+      const distance = top - viewport.offsetTop - SCREEN_MARGIN_PX;
+      if (Math.abs(distance) > 4) {
+        window.scrollBy({ top: distance, behavior: "smooth" });
+      }
+    };
+
+    // Once the record above has finished shrinking, and again whenever the keyboard changes size.
+    const settleTimer = window.setTimeout(align, 320);
+    viewport.addEventListener("resize", align);
+    return () => {
+      window.clearTimeout(settleTimer);
+      viewport.removeEventListener("resize", align);
+    };
+  }, [active]);
+
+  return fieldRef;
+}
 
 /**
  * Search-and-pick answer field. A picked answer turns into a "locked" sticker so it is obvious what
@@ -42,6 +85,7 @@ export function GuessField({
   onClear: () => void;
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
+  const fieldRef = useRoomForSuggestions(focused && !selected);
   const open = focused && !disabled && !selected && query.trim().length >= MIN_QUERY_LENGTH;
   const suggestions = useMemo(() => (open ? searchAutocomplete(index, query, 8) : []), [index, open, query]);
 
@@ -90,7 +134,7 @@ export function GuessField({
   }
 
   return (
-    <div className="relative z-20 focus-within:z-30">
+    <div ref={fieldRef} className="relative z-20 focus-within:z-30">
       <label htmlFor={id} className="mb-1 block text-lg font-bold">
         {label}
       </label>
@@ -121,7 +165,7 @@ export function GuessField({
           id={`${id}-listbox`}
           role="listbox"
           aria-label={label}
-          className="sticker absolute inset-x-0 top-[calc(100%+0.4rem)] max-h-56 overflow-y-auto overscroll-contain rounded-2xl"
+          className="sticker absolute inset-x-0 top-[calc(100%+0.4rem)] max-h-[var(--list-max,14rem)] overflow-y-auto overscroll-contain rounded-2xl"
           // Keeps the input focused while the list is tapped or scrolled.
           onMouseDown={(event) => event.preventDefault()}
         >

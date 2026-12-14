@@ -349,16 +349,12 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
     navigate(`/host/game/${roomId}`, { replace: true, viewTransition: true });
   }, [navigate, room.state.lifecycle, roomId]);
 
-  // Silence music left over from the last game. Delayed because the room briefly looks like a lobby
-  // while its real state loads, and a running game redirects straight back to the game screen.
+  // Silence music left over from the last game.
   useEffect(() => {
-    if (room.state.lifecycle === "running") {
-      return;
+    if (room.synced && room.state.lifecycle !== "running") {
+      stopGameMusic();
     }
-
-    const timer = window.setTimeout(stopGameMusic, 800);
-    return () => window.clearTimeout(timer);
-  }, [room.state.lifecycle, stopGameMusic]);
+  }, [room.state.lifecycle, room.synced, stopGameMusic]);
 
   useEffect(() => {
     if (room.state.lifecycle === "finished") {
@@ -546,7 +542,7 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
   const setupChanged =
     normalizedSelectedPlaylistIds.join(",") !== room.state.playlistIds.join(",") ||
     selectedGameSongCount !== room.state.gameSongCount;
-  const canStart = tokenValid && room.state.lifecycle === "lobby" && !setupChanged && !syncing;
+  const canStart = tokenValid && room.synced && room.state.lifecycle === "lobby" && !setupChanged && !syncing;
 
   // Settings save themselves shortly after the last change.
   useEffect(() => {
