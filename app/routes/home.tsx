@@ -2,7 +2,8 @@ import type { CSSProperties } from "react";
 import type { Route } from "./+types/home";
 import { Link } from "react-router";
 
-import { CatMascot, GameLayout } from "~/components/game/game-layout";
+import { CatMascot } from "~/components/game/cat-mascot";
+import { GameLayout } from "~/components/game/game-layout";
 import { VinylTimer } from "~/components/game/vinyl";
 import { Button } from "~/components/ui/button";
 
@@ -43,8 +44,8 @@ export default function Home() {
         </div>
 
         <div className="relative order-first mx-auto w-[min(62vw,34dvh)] lg:order-none lg:row-span-2 lg:w-full lg:max-w-md" aria-hidden="true">
-          <VinylTimer progress={64} seconds={29} playing className="w-full" />
-          <CatMascot variant="celebrate" className="animate-bob absolute -bottom-[6%] -left-[16%] h-[52%]" />
+          <VinylTimer progress={64} seconds={29} playing className="scratched w-full" />
+          <CatMascot mood="dj" className="absolute -bottom-[8%] -left-[16%] h-[56%]" />
         </div>
 
         <div className="flex w-full max-w-md flex-col gap-4 justify-self-center lg:self-start lg:justify-self-start">

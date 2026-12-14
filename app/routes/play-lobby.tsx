@@ -3,7 +3,8 @@ import type { Route } from "./+types/play-lobby";
 import { Link, useNavigate } from "react-router";
 import { ArrowLeftRight, Check, Loader2 } from "lucide-react";
 
-import { Avatar, CatMascot, Equalizer, GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
+import { CatMascot } from "~/components/game/cat-mascot";
+import { Avatar, Equalizer, GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
 import { Button } from "~/components/ui/button";
 import { useRoomState } from "~/lib/game-engine";
 import { useLobbyPreload } from "~/lib/lobby-preload";
@@ -67,7 +68,7 @@ export default function PlayLobby({ params }: Route.ComponentProps) {
   return (
     <GameLayout className="max-w-md">
       <div className="flex flex-col items-center gap-5 pt-2">
-        <CatMascot variant={preload.ready ? "default" : "chill"} size="xl" className="animate-bob" />
+        <CatMascot mood={!playerSession ? "thinking" : preload.ready ? "wave" : "groove"} size="xl" />
 
         <div className="animate-pop text-center" role="status">
           <GameTitle>{!playerSession ? "Hold on!" : preload.ready ? "You're in!" : "Warming up"}</GameTitle>

@@ -68,39 +68,6 @@ export function Equalizer({ className, bars = 5 }: { className?: string; bars?: 
   );
 }
 
-const catImages = {
-  default: "/images/cat-mascot.webp",
-  thinking: "/images/cat-thinking.webp",
-  celebrate: "/images/cat-celebrate.webp",
-  chill: "/images/cat-chill.webp",
-};
-
-const catSizes = {
-  sm: "h-16",
-  md: "h-28",
-  lg: "h-40",
-  xl: "h-56",
-};
-
-export function CatMascot({
-  variant = "default",
-  className,
-  size = "md",
-}: {
-  variant?: keyof typeof catImages;
-  className?: string;
-  size?: keyof typeof catSizes;
-}) {
-  return (
-    <img
-      src={catImages[variant]}
-      alt=""
-      draggable={false}
-      className={cn("w-auto select-none object-contain", catSizes[size], className)}
-    />
-  );
-}
-
 /** Player avatar: initial on their colour, optionally dimmed or ticked while waiting for a guess. */
 export function Avatar({ name, color, className }: { name: string; color: string; className?: string }) {
   return (

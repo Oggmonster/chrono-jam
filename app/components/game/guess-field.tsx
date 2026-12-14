@@ -9,41 +9,43 @@ import { cn } from "~/lib/utils";
 
 const MIN_QUERY_LENGTH = 2;
 const LIST_MARGIN_PX = 18;
-const LIST_MAX_PX = 224;
 const LIST_MIN_PX = 112;
 
 /**
- * Fits the list between the field and the on-screen keyboard. The page itself puts the active field
- * at the top, so nothing scrolls; only if iOS has moved the view anyway is it put back.
+ * On touch screens the active field becomes a sheet over the whole page (see .answer-sheet). This
+ * keeps the sheet at the top of what is actually visible, wherever iOS moves the page when the
+ * keyboard opens, and fits the list in the space above the keyboard.
  */
-function useListAboveKeyboard(active: boolean) {
-  const fieldRef = useRef<HTMLDivElement | null>(null);
+function useSheetAboveKeyboard(active: boolean) {
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const inputBoxRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
     const viewport = window.visualViewport;
-    if (!active || !viewport || !window.matchMedia("(pointer: coarse)").matches) {
+    const sheet = sheetRef.current;
+    const inputBox = inputBoxRef.current;
+    if (!active || !viewport || !sheet || !inputBox || !window.matchMedia("(pointer: coarse)").matches) {
       return;
     }
 
-    const fit = () => {
-      const field = fieldRef.current;
-      if (!field) {
-        return;
-      }
-
-      if (window.scrollY > 0 || viewport.offsetTop > 0) {
-        window.scrollTo({ top: 0, behavior: "instant" });
-      }
-      const space = viewport.height - field.getBoundingClientRect().bottom - LIST_MARGIN_PX;
-      field.style.setProperty("--list-max", `${Math.max(LIST_MIN_PX, Math.min(LIST_MAX_PX, space))}px`);
+    const follow = () => {
+      sheet.style.top = `${viewport.offsetTop}px`;
+      const space = viewport.height - (inputBox.offsetTop + inputBox.offsetHeight) - LIST_MARGIN_PX;
+      sheet.style.setProperty("--list-max", `${Math.max(LIST_MIN_PX, space)}px`);
     };
 
-    fit();
-    viewport.addEventListener("resize", fit);
-    return () => viewport.removeEventListener("resize", fit);
+    follow();
+    viewport.addEventListener("resize", follow);
+    viewport.addEventListener("scroll", follow);
+    return () => {
+      viewport.removeEventListener("resize", follow);
+      viewport.removeEventListener("scroll", follow);
+      sheet.style.removeProperty("top");
+      sheet.style.removeProperty("--list-max");
+    };
   }, [active]);
 
-  return fieldRef;
+  return { sheetRef, inputBoxRef };
 }
 
 /**
@@ -80,7 +82,8 @@ export function GuessField({
   onClear: () => void;
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
-  const fieldRef = useListAboveKeyboard(focused && !selected);
+  const pressedSheetRef = useRef(false);
+  const { sheetRef, inputBoxRef } = useSheetAboveKeyboard(focused && !selected);
   const open = focused && !disabled && !selected && query.trim().length >= MIN_QUERY_LENGTH;
   const suggestions = useMemo(() => (open ? searchAutocomplete(index, query, 8) : []), [index, open, query]);
 
@@ -129,65 +132,80 @@ export function GuessField({
   }
 
   return (
-    <div ref={fieldRef} className={cn("relative z-20 focus-within:z-30", focused && "pointer-coarse:order-first")}>
+    <div
+      ref={sheetRef}
+      className={focused ? "answer-sheet" : "relative z-20"}
+      // A tap on the empty part of the sheet closes it. It has to start there as well: the tap that
+      // opens the sheet starts on the input but ends on whatever has moved in under the finger.
+      onPointerDown={(event) => {
+        pressedSheetRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (pressedSheetRef.current && event.target === event.currentTarget) {
+          inputRef.current?.blur();
+        }
+      }}
+    >
       <label htmlFor={id} className="mb-1 block text-lg font-bold">
         {label}
       </label>
-      <Input
-        id={id}
-        ref={inputRef}
-        className="h-14 text-xl"
-        placeholder={placeholder}
-        value={query}
-        onChange={(event) => onQueryChange(event.target.value)}
-        // Arrives just before the focus. iOS decides whether to move the page by where the field is
-        // at that moment, so it has to be in its final place by then.
-        onMouseDown={() => flushSync(() => onFocusChange(true))}
-        onFocus={() => onFocusChange(true)}
-        onBlur={() => onFocusChange(false)}
-        onKeyDown={onKeyDown}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        enterKeyHint="done"
-        role="combobox"
-        aria-autocomplete="list"
-        aria-controls={`${id}-listbox`}
-        aria-expanded={open}
-        aria-activedescendant={open && suggestions.length > 0 ? `${id}-option-${activeIndex}` : undefined}
-        disabled={disabled}
-      />
-      {open ? (
-        <ul
-          id={`${id}-listbox`}
-          role="listbox"
-          aria-label={label}
-          className="sticker absolute inset-x-0 top-[calc(100%+0.4rem)] max-h-[var(--list-max,14rem)] overflow-y-auto overscroll-contain rounded-2xl"
-          // Keeps the input focused while the list is tapped or scrolled.
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          {suggestions.map((suggestion, suggestionIndex) => (
-            <li
-              key={suggestion.id}
-              id={`${id}-option-${suggestionIndex}`}
-              role="option"
-              aria-selected={activeIndex === suggestionIndex}
-              onMouseEnter={() => setActiveIndex(suggestionIndex)}
-              onClick={() => onSelect(suggestion)}
-              className={cn(
-                "cursor-pointer border-b-2 border-ink/10 px-4 py-3 text-lg font-semibold leading-tight last:border-b-0 active:bg-mint",
-                activeIndex === suggestionIndex && "bg-butter",
-              )}
-            >
-              {suggestion.display}
-            </li>
-          ))}
-          {suggestions.length === 0 ? (
-            <li className="px-4 py-3 text-lg font-semibold text-ink-soft">Not in tonight's records.</li>
-          ) : null}
-        </ul>
-      ) : null}
+      <div ref={inputBoxRef} className="relative">
+        <Input
+          id={id}
+          ref={inputRef}
+          className="h-14 text-xl"
+          placeholder={placeholder}
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          // Arrives just before the focus. iOS decides whether to move the page by where the field is
+          // at that moment, so it has to be in its final place by then.
+          onMouseDown={() => flushSync(() => onFocusChange(true))}
+          onFocus={() => onFocusChange(true)}
+          onBlur={() => onFocusChange(false)}
+          onKeyDown={onKeyDown}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          enterKeyHint="done"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls={`${id}-listbox`}
+          aria-expanded={open}
+          aria-activedescendant={open && suggestions.length > 0 ? `${id}-option-${activeIndex}` : undefined}
+          disabled={disabled}
+        />
+        {open ? (
+          <ul
+            id={`${id}-listbox`}
+            role="listbox"
+            aria-label={label}
+            className="sticker absolute inset-x-0 top-[calc(100%+0.4rem)] max-h-[var(--list-max,14rem)] overflow-y-auto overscroll-contain rounded-2xl"
+            // Keeps the input focused while the list is tapped or scrolled.
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            {suggestions.map((suggestion, suggestionIndex) => (
+              <li
+                key={suggestion.id}
+                id={`${id}-option-${suggestionIndex}`}
+                role="option"
+                aria-selected={activeIndex === suggestionIndex}
+                onMouseEnter={() => setActiveIndex(suggestionIndex)}
+                onClick={() => onSelect(suggestion)}
+                className={cn(
+                  "cursor-pointer border-b-2 border-ink/10 px-4 py-3 text-lg font-semibold leading-tight last:border-b-0 active:bg-mint",
+                  activeIndex === suggestionIndex && "bg-butter",
+                )}
+              >
+                {suggestion.display}
+              </li>
+            ))}
+            {suggestions.length === 0 ? (
+              <li className="px-4 py-3 text-lg font-semibold text-ink-soft">Not in tonight's records.</li>
+            ) : null}
+          </ul>
+        ) : null}
+      </div>
     </div>
   );
 }

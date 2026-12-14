@@ -277,6 +277,213 @@
       stroke 300ms ease-out;
   }
 
+  /* ---------- Answer sheet: the field being typed in, pinned to the top on touch screens ---------- */
+
+  .answer-sheet {
+    position: relative;
+    z-index: 30;
+  }
+
+  @media (pointer: coarse) {
+    .answer-sheet {
+      position: fixed;
+      inset: 0 0 auto;
+      z-index: 50;
+      height: 100lvh;
+      padding: max(0.75rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0
+        max(1rem, env(safe-area-inset-left));
+      background: var(--scene-bg);
+      /* Dragging would move the page behind the keyboard. The list still scrolls. */
+      touch-action: none;
+    }
+
+    .answer-sheet [role="listbox"] {
+      touch-action: pan-y;
+    }
+  }
+
+  /* ---------- Mascot ---------- */
+
+  /* Origins are in the drawing's own units (240 x 260). One beat is shared by everything that bops. */
+  .cat {
+    --beat: 560ms;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .cat-enter {
+    transform-origin: 120px 252px;
+    animation: cat-squash 460ms var(--spring);
+  }
+
+  .cat-hop {
+    transform-origin: 120px 252px;
+    animation: cat-hop 620ms var(--swift);
+  }
+
+  .cat-heart {
+    transform-origin: 120px 10px;
+    animation: cat-heart 900ms ease-out both;
+  }
+
+  .cat-tail {
+    transform-origin: 174px 234px;
+    animation: cat-tail 1.9s ease-in-out infinite alternate;
+  }
+
+  .cat-breath {
+    transform-origin: 120px 252px;
+    animation: cat-breath 1.7s ease-in-out infinite alternate;
+  }
+
+  .cat-head {
+    transform-origin: 120px 152px;
+  }
+
+  .cat-ear {
+    transform-origin: 80px 66px;
+    animation: cat-ear 5.3s ease-in-out infinite;
+  }
+
+  .cat-blink {
+    transform-origin: 86px 100px;
+    animation: cat-blink 4.4s linear infinite;
+  }
+
+  .cat[data-looking="true"] .cat-pupil {
+    transform: translate(calc(var(--look-x) * var(--flip, 1)), var(--look-y));
+    transition: transform 160ms ease-out;
+  }
+
+  .cat[data-mood="idle"] .cat-head,
+  .cat[data-mood="wave"] .cat-head {
+    animation: cat-sway 2.4s ease-in-out infinite alternate;
+  }
+
+  .cat-arm-left {
+    transform-origin: 90px 178px;
+    animation: cat-wave 300ms ease-in-out infinite alternate;
+  }
+
+  .cat[data-mood="thinking"] .cat-head {
+    animation: cat-ponder 5s ease-in-out infinite;
+  }
+
+  .cat[data-mood="thinking"]:not([data-looking="true"]) .cat-pupil {
+    animation: cat-look-around 5s ease-in-out infinite;
+  }
+
+  .cat-arm-chin {
+    transform-origin: 156px 198px;
+    animation: cat-chin 1.25s ease-in-out infinite;
+  }
+
+  .cat[data-mood="celebrate"] .cat-body {
+    transform-origin: 120px 252px;
+    animation: cat-jump var(--beat) infinite;
+  }
+
+  .cat[data-mood="celebrate"] .cat-head {
+    animation: cat-sway calc(var(--beat) * 2) ease-in-out infinite alternate;
+  }
+
+  .cat[data-mood="groove"] .cat-head,
+  .cat[data-mood="dj"] .cat-head {
+    animation: cat-nod var(--beat) ease-in-out infinite;
+  }
+
+  .cat[data-mood="groove"] .cat-body,
+  .cat[data-mood="dj"] .cat-body {
+    transform-origin: 120px 252px;
+    animation: cat-lean calc(var(--beat) * 2) ease-in-out infinite alternate;
+  }
+
+  .cat[data-mood="groove"] .cat-tail,
+  .cat[data-mood="dj"] .cat-tail {
+    animation-duration: var(--beat);
+  }
+
+  .cat-note {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: cat-note 2.4s ease-out infinite;
+  }
+
+  .cat-note-late {
+    animation-delay: 1.2s;
+  }
+
+  .cat[data-mood="panic"] .cat-body {
+    animation: cat-tremble 130ms linear infinite;
+  }
+
+  .cat[data-mood="panic"] .cat-pupil {
+    animation: cat-dart 900ms steps(1) infinite;
+  }
+
+  .cat[data-mood="panic"] .cat-tail {
+    animation-duration: 220ms;
+  }
+
+  .cat-sweat {
+    animation: cat-sweat 900ms ease-in infinite both;
+  }
+
+  .cat-sweat-late {
+    animation-delay: 450ms;
+  }
+
+  .cat[data-mood="sad"] .cat-ear {
+    rotate: -24deg;
+    animation: none;
+  }
+
+  .cat[data-mood="sad"] .cat-pupil {
+    transform: translateY(4px);
+  }
+
+  .cat[data-mood="sad"] .cat-head {
+    animation: cat-sigh 3.2s ease-in-out infinite;
+  }
+
+  .cat[data-mood="sad"] .cat-tail,
+  .cat[data-mood="sleep"] .cat-tail {
+    animation-duration: 3.4s;
+  }
+
+  .cat[data-mood="sleep"] .cat-head {
+    animation: cat-doze 4.2s ease-in-out infinite;
+  }
+
+  .cat-zzz {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: cat-zzz 3s ease-in-out infinite;
+  }
+
+  .cat-zzz-late {
+    animation-delay: 700ms;
+  }
+
+  .cat-peek {
+    animation: cat-peek 620ms var(--peek-delay, 0ms) var(--spring) both;
+  }
+
+  .cat-peek-paws {
+    animation: cat-peek-paws 320ms var(--peek-delay, 0ms) var(--swift) both;
+  }
+
+  /* The DJ cat and the record it scratches run on one clock, so the paw moves with the groove. */
+  .cat-arm-dj {
+    transform-origin: 152px 190px;
+    animation: cat-scratch 4.8s ease-in-out infinite;
+  }
+
+  .scratched .vinyl-disc {
+    animation: vinyl-scratch 4.8s linear infinite;
+  }
+
   /* ---------- Equalizer ---------- */
 
   .eq-bar {
@@ -315,11 +522,6 @@
 
   .animate-shake {
     animation: shake 420ms ease-in-out both;
-  }
-
-  .animate-bob {
-    animation: bob 900ms ease-in-out infinite alternate;
-    transform-origin: 50% 100%;
   }
 
   .animate-tick {
@@ -430,15 +632,6 @@
   }
 }
 
-@keyframes bob {
-  from {
-    transform: rotate(-2.5deg) scaleY(0.985);
-  }
-  to {
-    transform: rotate(2.5deg) scaleY(1.015);
-  }
-}
-
 @keyframes tick {
   from {
     transform: scale(1.28);
@@ -537,6 +730,314 @@
 @keyframes podium-rise {
   from {
     transform: scaleY(0);
+  }
+}
+
+@keyframes cat-squash {
+  from {
+    transform: scale(1.12, 0.82);
+  }
+}
+
+@keyframes cat-hop {
+  20% {
+    transform: scale(1.1, 0.86);
+  }
+  50% {
+    transform: translateY(-26px) scale(0.95, 1.06);
+  }
+  80% {
+    transform: scale(1.06, 0.94);
+  }
+}
+
+@keyframes cat-heart {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-14px) scale(1.15);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-46px) rotate(10deg);
+  }
+}
+
+@keyframes cat-tail {
+  from {
+    transform: rotate(-5deg);
+  }
+  to {
+    transform: rotate(11deg);
+  }
+}
+
+@keyframes cat-breath {
+  to {
+    transform: scale(1.012, 1.025);
+  }
+}
+
+/* Two quick flicks, then stillness. */
+@keyframes cat-ear {
+  0%,
+  84%,
+  92%,
+  100% {
+    transform: rotate(0);
+  }
+  88%,
+  95% {
+    transform: rotate(-11deg);
+  }
+}
+
+@keyframes cat-blink {
+  0%,
+  92%,
+  98%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes cat-sway {
+  from {
+    transform: rotate(-3deg);
+  }
+  to {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes cat-wave {
+  from {
+    transform: rotate(-7deg);
+  }
+  to {
+    transform: rotate(13deg);
+  }
+}
+
+@keyframes cat-ponder {
+  0%,
+  42%,
+  100% {
+    transform: rotate(-5deg);
+  }
+  50%,
+  92% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes cat-look-around {
+  0%,
+  42%,
+  100% {
+    transform: translate(calc(-4px * var(--flip, 1)), -3px);
+  }
+  50%,
+  92% {
+    transform: translate(calc(4px * var(--flip, 1)), -3px);
+  }
+}
+
+@keyframes cat-chin {
+  0%,
+  40%,
+  100% {
+    transform: rotate(0);
+  }
+  20%,
+  60% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes cat-jump {
+  0%,
+  100% {
+    transform: scale(1.05, 0.94);
+    animation-timing-function: ease-out;
+  }
+  50% {
+    transform: translateY(-20px) scale(0.98, 1.03);
+    animation-timing-function: ease-in;
+  }
+}
+
+@keyframes cat-nod {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  35% {
+    transform: translateY(6px) scale(1.015, 0.975);
+  }
+}
+
+@keyframes cat-lean {
+  from {
+    transform: rotate(-2.5deg);
+  }
+  to {
+    transform: rotate(2.5deg);
+  }
+}
+
+@keyframes cat-note {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) rotate(-14deg) scale(0.5);
+  }
+  25%,
+  65% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px) rotate(14deg);
+  }
+}
+
+@keyframes cat-tremble {
+  0%,
+  100% {
+    transform: translateX(-1.6px);
+  }
+  50% {
+    transform: translateX(1.6px);
+  }
+}
+
+@keyframes cat-dart {
+  0%,
+  100% {
+    transform: translateX(calc(-4px * var(--flip, 1)));
+  }
+  50% {
+    transform: translateX(calc(4px * var(--flip, 1)));
+  }
+}
+
+@keyframes cat-sweat {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(26px);
+  }
+}
+
+@keyframes cat-sigh {
+  0%,
+  100% {
+    transform: translateY(3px) rotate(-2deg);
+  }
+  45% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  60% {
+    transform: translateY(7px) rotate(-2deg);
+  }
+}
+
+/* Sinks slowly, catches itself. */
+@keyframes cat-doze {
+  0%,
+  100% {
+    transform: rotate(2deg);
+  }
+  78% {
+    transform: translateY(8px) rotate(8deg);
+  }
+  86% {
+    transform: rotate(0);
+  }
+}
+
+@keyframes cat-zzz {
+  0% {
+    opacity: 0;
+    transform: translate(-12px, 14px) scale(0.5);
+  }
+  35%,
+  65% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(10px, -18px) rotate(12deg);
+  }
+}
+
+@keyframes cat-peek {
+  from {
+    transform: translateY(175px);
+  }
+}
+
+@keyframes cat-peek-paws {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+@keyframes cat-scratch {
+  0%,
+  50%,
+  90%,
+  100% {
+    transform: rotate(-16deg);
+  }
+  58%,
+  70%,
+  82% {
+    transform: rotate(5deg);
+  }
+  64%,
+  76% {
+    transform: rotate(-5deg);
+  }
+}
+
+@keyframes vinyl-scratch {
+  0% {
+    transform: rotate(0);
+  }
+  58% {
+    transform: rotate(640deg);
+  }
+  64% {
+    transform: rotate(600deg);
+  }
+  70% {
+    transform: rotate(650deg);
+  }
+  76% {
+    transform: rotate(610deg);
+  }
+  82% {
+    transform: rotate(660deg);
+  }
+  100% {
+    transform: rotate(1080deg);
   }
 }
 

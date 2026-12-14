@@ -4,9 +4,9 @@ import { flushSync } from "react-dom";
 import { Link, useNavigate } from "react-router";
 import { Check, DoorOpen, Home, X } from "lucide-react";
 
+import { CatMascot } from "~/components/game/cat-mascot";
 import { Confetti } from "~/components/game/confetti";
 import {
-  CatMascot,
   Equalizer,
   GameCard,
   GameLayout,
@@ -45,8 +45,8 @@ const HOST_AWAY_MS = 4_000;
 
 const verdicts = {
   2: { title: "Nailed it!", scene: "win", cat: "celebrate" },
-  1: { title: "So close!", scene: "reveal", cat: "default" },
-  0: { title: "Not this one", scene: "miss", cat: "chill" },
+  1: { title: "So close!", scene: "reveal", cat: "wave" },
+  0: { title: "Not this one", scene: "miss", cat: "sad" },
 } as const;
 
 export default function PlayGame({ params }: Route.ComponentProps) {
@@ -246,7 +246,6 @@ export default function PlayGame({ params }: Route.ComponentProps) {
 
   const seconds = Math.ceil(remainingMs / 1000);
   const progress = running ? (remainingMs / phaseDurations[state.phase]) * 100 : 0;
-  const typing = focusedField !== null;
   const urgent = listening && seconds <= HURRY_SECONDS;
   // Time is up but the host's phone, which runs the game, hasn't moved on.
   const hostAway = running && room.now - state.phaseEndsAt > HOST_AWAY_MS;
@@ -316,36 +315,28 @@ export default function PlayGame({ params }: Route.ComponentProps) {
     return (
       <GameLayout scene={scene} className="max-w-lg">
         <RoundSting key={state.roundIndex} round={state.roundIndex + 1} total={state.rounds.length} />
-        {/* While typing on a phone everything above the field shrinks to one line, so the field, its
-            list and the clock all fit above the keyboard without scrolling. */}
-        <div className={cn("flex flex-col gap-4", typing && "pointer-coarse:gap-2")}>
-          <div className={cn(typing && "pointer-coarse:hidden")}>{header}</div>
+        <div className="flex flex-col gap-4">
+          {header}
 
-          <section className={cn("flex items-center gap-5", typing && "pointer-coarse:gap-3")}>
+          <section className="flex items-center gap-5">
             <VinylTimer
               progress={progress}
               seconds={seconds}
               playing
               urgent={urgent}
-              className={cn("w-[46vw] max-w-56 shrink-0", typing && "pointer-coarse:w-12")}
+              className="w-[46vw] max-w-56 shrink-0"
             />
-            <div className={cn("min-w-0 flex-1", typing && "pointer-coarse:flex pointer-coarse:items-center pointer-coarse:gap-3")}>
+            <div className="min-w-0 flex-1">
               <p
                 key={urgent ? seconds : "steady"}
-                className={cn(
-                  "animate-tick origin-left font-display text-7xl leading-none tabular-nums",
-                  typing && "pointer-coarse:text-4xl",
-                )}
+                className="animate-tick origin-left font-display text-7xl leading-none tabular-nums"
               >
                 {seconds}
               </p>
-              <p className={cn("mt-1 text-balance text-lg font-semibold leading-tight", typing && "pointer-coarse:mt-0")}>
+              <p className="mt-1 text-balance text-lg font-semibold leading-tight">
                 {hostAway ? "Waiting for the host" : urgent ? "Hurry, lock it in!" : "What's this song?"}
               </p>
-              <Equalizer
-                bars={7}
-                className={cn("mt-3 h-8 max-w-32", urgent ? "text-white" : "text-mint", typing && "pointer-coarse:hidden")}
-              />
+              <Equalizer bars={7} className={cn("mt-3 h-8 max-w-32", urgent ? "text-white" : "text-mint")} />
             </div>
           </section>
 
@@ -381,18 +372,20 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                 onSelect={selectArtist}
                 onClear={clearArtist}
               />
-              {bothLocked ? (
-                <div className="animate-pop flex items-center justify-center gap-4 pt-2" role="status">
-                  <CatMascot variant="chill" size="md" className="animate-bob" />
-                  <p className="max-w-40 text-balance font-display text-2xl leading-none">All locked in!</p>
-                </div>
-              ) : (
-                <p className="text-center font-medium opacity-80">One point each. Change your mind until time runs out.</p>
-              )}
+              <div className="flex items-center justify-center gap-4 pt-2">
+                <CatMascot mood={bothLocked ? "groove" : urgent ? "panic" : "thinking"} />
+                <p key={String(bothLocked)} className="max-w-48 text-balance" role="status">
+                  {bothLocked ? (
+                    <span className="animate-pop inline-block font-display text-2xl leading-none">All locked in!</span>
+                  ) : (
+                    <span className="font-medium opacity-80">One point each. Change your mind until time runs out.</span>
+                  )}
+                </p>
+              </div>
             </section>
           ) : (
             <GameCard className="flex flex-col items-center gap-3 p-5 text-center">
-              <CatMascot variant="thinking" size="md" />
+              <CatMascot mood={playerSession ? "groove" : "thinking"} />
               <p className="text-lg font-semibold">
                 {playerSession
                   ? "This game started without you. Enjoy the music, you're in for the next one."
@@ -431,7 +424,8 @@ export default function PlayGame({ params }: Route.ComponentProps) {
               key={round.id}
               coverUrl={round.coverUrl}
               title={round.title}
-              className="mx-auto w-[min(56vw,34dvh)]"
+              cat={eligible ? verdict.cat : "groove"}
+              className="mx-auto mt-[min(11vw,6dvh)] w-[min(50vw,30dvh)]"
             />
             <div className="animate-slide-up text-center">
               <h2 className="text-balance font-display text-3xl leading-none">{round.title}</h2>
@@ -462,7 +456,7 @@ export default function PlayGame({ params }: Route.ComponentProps) {
                   </p>
                 ) : null}
               </div>
-              <CatMascot variant={verdict.cat} size="md" className="animate-bob shrink-0" />
+              <CatMascot mood={eligible ? verdict.cat : "groove"} />
             </div>
             <GameCard className="animate-slide-up p-3">
               <Standings entries={leaderboard} highlightId={playerSession?.id} gains={gains} />

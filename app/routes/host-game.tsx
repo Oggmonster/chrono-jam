@@ -3,8 +3,8 @@ import type { Route } from "./+types/host-game";
 import { Link, useNavigate } from "react-router";
 import { ArrowLeft, FastForward, Home, Loader2, RotateCcw, Volume2 } from "lucide-react";
 
+import { CatMascot } from "~/components/game/cat-mascot";
 import {
-  CatMascot,
   Equalizer,
   GameCard,
   GameLayout,
@@ -185,13 +185,10 @@ export default function HostGame({ params }: Route.ComponentProps) {
           <section className="flex flex-col items-center gap-4 lg:min-h-[78dvh] lg:justify-center">
             {listening ? (
               <>
-                <VinylTimer
-                  progress={progress}
-                  seconds={seconds}
-                  playing
-                  urgent={urgent}
-                  className="w-[min(78vw,50dvh)] lg:w-[min(42vw,62dvh)]"
-                />
+                <div className="relative w-[min(78vw,50dvh)] lg:w-[min(42vw,62dvh)]">
+                  <VinylTimer progress={progress} seconds={seconds} playing urgent={urgent} className="w-full" />
+                  <CatMascot mood={urgent ? "panic" : "groove"} className="absolute -bottom-[4%] -left-[8%] h-[42%]" />
+                </div>
                 <div className="flex items-center gap-5">
                   <Equalizer bars={7} className={urgent ? "h-12 w-20 text-white" : "h-12 w-20 text-mint"} />
                   <p key={urgent ? seconds : "steady"} className="animate-tick font-display text-7xl leading-none tabular-nums">
@@ -206,7 +203,8 @@ export default function HostGame({ params }: Route.ComponentProps) {
                   key={round.id}
                   coverUrl={round.coverUrl}
                   title={round.title}
-                  className="w-[min(58vw,38dvh)] lg:w-[min(28vw,46dvh)]"
+                  cat={Object.values(gains).some((points) => points > 0) ? "celebrate" : "sad"}
+                  className="mt-[min(16vw,11dvh)] w-[min(58vw,38dvh)] lg:mt-[min(5vw,8dvh)] lg:w-[min(24vw,38dvh)]"
                 />
                 <div className="animate-slide-up max-w-xl text-center">
                   <h1 className="text-balance font-display text-4xl leading-[0.95] lg:text-6xl">{round.title}</h1>
@@ -258,7 +256,7 @@ export default function HostGame({ params }: Route.ComponentProps) {
               <summary className="flex cursor-pointer list-none items-center gap-2 p-4 font-bold [&::-webkit-details-marker]:hidden">
                 <Volume2 className="h-5 w-5" aria-hidden="true" />
                 Sound
-                <CatMascot variant="chill" className="ml-auto h-8" />
+                <CatMascot mood="groove" className="ml-auto h-9" />
               </summary>
               <div className="p-4 pt-0">
                 <SoundPanel />

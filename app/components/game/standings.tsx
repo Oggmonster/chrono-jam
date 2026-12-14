@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Crown, Music } from "lucide-react";
 
-import { Avatar, CatMascot } from "~/components/game/game-layout";
+import { CatMascot } from "~/components/game/cat-mascot";
 import { Confetti } from "~/components/game/confetti";
+import { Avatar } from "~/components/game/game-layout";
 import type { RoomRound } from "~/lib/game-engine";
 import type { LeaderboardEntry } from "~/lib/leaderboard";
 import { cn } from "~/lib/utils";
@@ -155,7 +156,7 @@ export function Podium({ entries }: { entries: LeaderboardEntry[] }) {
               >
                 {winner ? (
                   <>
-                    <CatMascot variant="celebrate" className="animate-bob absolute bottom-full -mb-2 h-28" />
+                    <CatMascot mood="celebrate" className="absolute bottom-full -mb-2" />
                     <Crown className="relative -mb-3 h-9 w-9 fill-butter text-ink" strokeWidth={2.5} />
                   </>
                 ) : null}

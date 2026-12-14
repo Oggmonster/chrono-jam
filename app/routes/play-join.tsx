@@ -3,7 +3,8 @@ import type { Route } from "./+types/play-join";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ArrowLeft, Dices, Loader2 } from "lucide-react";
 
-import { CatMascot, GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
+import { PeekingCat } from "~/components/game/cat-mascot";
+import { GameCard, GameLayout, GameTitle } from "~/components/game/game-layout";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { pickNameIdea } from "~/lib/name-ideas";
@@ -27,6 +28,7 @@ export default function PlayJoin() {
   const [nameIdea, setNameIdea] = useState("");
   const [joinError, setJoinError] = useState("");
   const [joining, setJoining] = useState(false);
+  const [nameFocused, setNameFocused] = useState(false);
 
   useEffect(() => {
     setNameIdea(pickNameIdea());
@@ -38,6 +40,8 @@ export default function PlayJoin() {
       nameInputRef.current?.focus();
     }
   }, [invitedRoom]);
+
+  const look = nameFocused ? Math.min(1, playerName.length / 8 - 1) : Math.min(1, roomCode.length / 2 - 1);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -95,9 +99,10 @@ export default function PlayJoin() {
     <GameLayout className="max-w-md">
       <div className="flex flex-col items-center pt-2">
         <GameTitle className="animate-pop">Who's playing?</GameTitle>
-        <CatMascot variant="thinking" className="relative z-0 -mb-3 mt-4 h-40" />
 
-        <GameCard className="animate-slide-up relative z-10 w-full p-5">
+        <GameCard className="animate-slide-up relative mt-32 w-full p-5">
+          {/* Reads along with whatever is being typed. */}
+          <PeekingCat look={look} delayMs={260} className="left-1/2 w-44 -translate-x-1/2" />
           <form className="flex flex-col gap-4" onSubmit={submit}>
             <label className="flex flex-col gap-1 text-lg font-bold">
               Room code
@@ -129,6 +134,8 @@ export default function PlayJoin() {
                     setPlayerName(event.target.value);
                     setJoinError("");
                   }}
+                  onFocus={() => setNameFocused(true)}
+                  onBlur={() => setNameFocused(false)}
                   placeholder={nameIdea}
                   maxLength={20}
                   autoComplete="given-name"

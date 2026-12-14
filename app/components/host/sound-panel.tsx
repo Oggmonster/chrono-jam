@@ -1,7 +1,8 @@
 import { Check, ExternalLink, Loader2, Play, RefreshCw, Smartphone, Volume2 } from "lucide-react";
 import { useState } from "react";
 
-import { CatMascot, Equalizer } from "~/components/game/game-layout";
+import { CatMascot } from "~/components/game/cat-mascot";
+import { Equalizer } from "~/components/game/game-layout";
 import { useHostAudio } from "~/components/host/host-audio";
 import { Button } from "~/components/ui/button";
 import { isChronoJamDevice } from "~/lib/audio-output";
@@ -184,7 +185,7 @@ export function AudioRescue() {
       aria-labelledby="audio-rescue-title"
     >
       <div className="animate-pop relative flex w-full max-w-sm flex-col items-center gap-5 text-center text-white">
-        <CatMascot variant={asleep ? "chill" : "thinking"} size="lg" className="animate-bob" />
+        <CatMascot mood={asleep ? "sleep" : "thinking"} size="lg" />
         {asleep ? (
           <>
             <h2 id="audio-rescue-title" className="font-display text-3xl leading-none">

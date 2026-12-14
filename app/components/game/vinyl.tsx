@@ -1,10 +1,12 @@
+import { CatFace, CatMascot, PeekingCat, type CatMood } from "~/components/game/cat-mascot";
 import { cn } from "~/lib/utils";
 
 const RING_RADIUS = 95;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
-const ARM_RESTING = -14;
-const ARM_START = 6;
-const ARM_END = 30;
+// Degrees. From the middle of the grooves to just outside the label; 7 and up would touch the label.
+const ARM_RESTING = -20;
+const ARM_START = -5;
+const ARM_END = 6;
 
 function Disc({ labelColor }: { labelColor: string }) {
   return (
@@ -16,14 +18,13 @@ function Disc({ labelColor }: { labelColor: string }) {
       <path d="M100 100 L50 30 A86 86 0 0 1 82 16 Z" fill="#fff" fillOpacity="0.16" />
       <path d="M100 100 L150 170 A86 86 0 0 1 118 184 Z" fill="#fff" fillOpacity="0.16" />
       <circle cx="100" cy="100" r="34" fill={labelColor} stroke="var(--ink)" strokeWidth="3" />
-      <image href="/images/cat-thinking.webp" x="76" y="75" width="48" height="48" />
+      <CatFace x={74} y={74} size={52} />
     </g>
   );
 }
 
 /**
- * The round timer: a record whose tonearm travels from the outer groove to the label as time runs
- * out, with a ring around it for an exact read.
+ * The round timer: a record whose tonearm travels from the grooves in to the label as time runs out, with a ring around it for an exact read.
  */
 export function VinylTimer({
   progress,
@@ -104,10 +105,13 @@ export function VinylTimer({
 export function AlbumSleeve({
   coverUrl,
   title,
+  cat,
   className,
 }: {
   coverUrl?: string;
   title: string;
+  /** Lets the cat pop up behind the cover, in this mood. Needs room above: a third of the width. */
+  cat?: CatMood;
   className?: string;
 }) {
   return (
@@ -129,10 +133,11 @@ export function AlbumSleeve({
           <img src={coverUrl} alt={`${title} cover art`} className="h-full w-full object-cover" />
         ) : (
           <div className="grid h-full w-full place-items-center">
-            <img src="/images/cat-celebrate.webp" alt="" className="h-4/5 object-contain" />
+            <CatMascot mood="celebrate" className="h-3/5" />
           </div>
         )}
       </div>
+      {cat ? <PeekingCat mood={cat} delayMs={520} className="left-[6%] w-[46%]" /> : null}
     </div>
   );
 }

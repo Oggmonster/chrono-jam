@@ -7,6 +7,7 @@ import {
   ScrollRestoration,
 } from "react-router";
 
+import { CatMascot } from "~/components/game/cat-mascot";
 import type { Route } from "./+types/root";
 import "./app.css";
 
@@ -66,7 +67,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     <main className="scene" data-scene="miss">
       <div className="scene-grooves" aria-hidden="true" />
       <section className="mx-auto flex max-w-lg flex-col items-center gap-4 pt-16 text-center">
-        <img src="/images/cat-thinking.webp" alt="" className="h-40" />
+        <CatMascot mood="sad" size="lg" />
         <h1 className="font-display text-5xl">{message}</h1>
         <p className="text-lg font-medium">{details}</p>
         <a href="/" className="text-lg font-bold underline">

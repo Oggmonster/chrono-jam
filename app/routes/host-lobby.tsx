@@ -4,7 +4,8 @@ import { Link, useFetcher, useNavigate, useSearchParams } from "react-router";
 import { Check, Copy, Home, Loader2, Play, Plus, Share2, Trash2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
-import { Avatar, CatMascot, Equalizer, GameCard, GameLayout } from "~/components/game/game-layout";
+import { CatMascot } from "~/components/game/cat-mascot";
+import { Avatar, Equalizer, GameCard, GameLayout } from "~/components/game/game-layout";
 import { useHostAudio } from "~/components/host/host-audio";
 import { SoundPanel } from "~/components/host/sound-panel";
 import { Badge } from "~/components/ui/badge";
@@ -709,7 +710,7 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
             </div>
             {playerCount === 0 ? (
               <div className="flex items-center gap-4">
-                <CatMascot variant="thinking" size="md" className="animate-bob" />
+                <CatMascot mood="sleep" />
                 <p className="text-lg font-semibold leading-snug">Quiet in here. Players pop up as they join.</p>
               </div>
             ) : (
@@ -739,7 +740,7 @@ export default function HostLobby({ params, loaderData }: Route.ComponentProps) 
         <div className={cn("flex flex-col gap-5", !tokenValid && "order-first lg:order-none")}>
           {!tokenValid ? (
             <GameCard className="animate-slide-up flex flex-col items-center gap-4 p-6 text-center">
-              <CatMascot variant="chill" size="lg" />
+              <CatMascot mood="groove" size="lg" />
               <h2 className="text-balance font-display text-3xl leading-none">Plug in your Spotify</h2>
               <p className="max-w-sm text-lg font-medium">
                 {tokenExpired ? "Your Spotify session ran out." : "The music plays from your Premium account."} Connect to
