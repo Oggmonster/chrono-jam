@@ -199,23 +199,28 @@ export default function PlayGame({ params }: Route.ComponentProps) {
   };
 
   const selectTrack = (item: AutocompleteItem) => {
-    setSelectedTrack(item);
-    setFocusedField(null);
-    setTrackQuery("");
-    submitGuess(item.id, savedArtistId);
+    // The next field has to be in place before it gets the focus, or iOS scrolls to where it was.
+    flushSync(() => {
+      setSelectedTrack(item);
+      setFocusedField(savedArtistId ? null : "artist");
+      setTrackQuery("");
+      submitGuess(item.id, savedArtistId);
+    });
     // Jump ahead inside the tap, so phones keep the keyboard up.
     if (!savedArtistId) {
-      artistInputRef.current?.focus();
+      artistInputRef.current?.focus({ preventScroll: true });
     }
   };
 
   const selectArtist = (item: AutocompleteItem) => {
-    setSelectedArtist(item);
-    setFocusedField(null);
-    setArtistQuery("");
-    submitGuess(savedTrackId, item.id);
+    flushSync(() => {
+      setSelectedArtist(item);
+      setFocusedField(savedTrackId ? null : "track");
+      setArtistQuery("");
+      submitGuess(savedTrackId, item.id);
+    });
     if (!savedTrackId) {
-      trackInputRef.current?.focus();
+      trackInputRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -224,21 +229,24 @@ export default function PlayGame({ params }: Route.ComponentProps) {
     // The guess goes in the same update, or the old answer is adopted straight back from the room.
     flushSync(() => {
       setSelectedTrack(null);
+      setFocusedField("track");
       submitGuess("", savedArtistId);
     });
-    trackInputRef.current?.focus();
+    trackInputRef.current?.focus({ preventScroll: true });
   };
 
   const clearArtist = () => {
     flushSync(() => {
       setSelectedArtist(null);
+      setFocusedField("artist");
       submitGuess(savedTrackId, "");
     });
-    artistInputRef.current?.focus();
+    artistInputRef.current?.focus({ preventScroll: true });
   };
 
   const seconds = Math.ceil(remainingMs / 1000);
   const progress = running ? (remainingMs / phaseDurations[state.phase]) * 100 : 0;
+  const typing = focusedField !== null;
   const urgent = listening && seconds <= HURRY_SECONDS;
   // Time is up but the host's phone, which runs the game, hasn't moved on.
   const hostAway = running && room.now - state.phaseEndsAt > HOST_AWAY_MS;
@@ -308,37 +316,41 @@ export default function PlayGame({ params }: Route.ComponentProps) {
     return (
       <GameLayout scene={scene} className="max-w-lg">
         <RoundSting key={state.roundIndex} round={state.roundIndex + 1} total={state.rounds.length} />
-        <div className="flex flex-col gap-4">
-          {header}
+        {/* While typing on a phone everything above the field shrinks to one line, so the field, its
+            list and the clock all fit above the keyboard without scrolling. */}
+        <div className={cn("flex flex-col gap-4", typing && "pointer-coarse:gap-2")}>
+          <div className={cn(typing && "pointer-coarse:hidden")}>{header}</div>
 
-          <section className="flex items-center gap-5">
+          <section className={cn("flex items-center gap-5", typing && "pointer-coarse:gap-3")}>
             <VinylTimer
               progress={progress}
               seconds={seconds}
               playing
               urgent={urgent}
-              className={cn(
-                "shrink-0 transition-[width] duration-300 ease-[var(--swift)]",
-                focusedField ? "w-[26vw] max-w-28" : "w-[46vw] max-w-56",
-              )}
+              className={cn("w-[46vw] max-w-56 shrink-0", typing && "pointer-coarse:w-12")}
             />
-            <div className="min-w-0 flex-1">
+            <div className={cn("min-w-0 flex-1", typing && "pointer-coarse:flex pointer-coarse:items-center pointer-coarse:gap-3")}>
               <p
                 key={urgent ? seconds : "steady"}
-                className="animate-tick origin-left font-display text-7xl leading-none tabular-nums"
+                className={cn(
+                  "animate-tick origin-left font-display text-7xl leading-none tabular-nums",
+                  typing && "pointer-coarse:text-4xl",
+                )}
               >
                 {seconds}
               </p>
-              <p className="mt-1 text-balance text-lg font-semibold leading-tight">
+              <p className={cn("mt-1 text-balance text-lg font-semibold leading-tight", typing && "pointer-coarse:mt-0")}>
                 {hostAway ? "Waiting for the host" : urgent ? "Hurry, lock it in!" : "What's this song?"}
               </p>
-              <Equalizer bars={7} className={cn("mt-3 h-8 max-w-32", urgent ? "text-white" : "text-mint")} />
+              <Equalizer
+                bars={7}
+                className={cn("mt-3 h-8 max-w-32", urgent ? "text-white" : "text-mint", typing && "pointer-coarse:hidden")}
+              />
             </div>
           </section>
 
           {eligible ? (
-            // The extra space lets a field scroll all the way up while the keyboard covers half the screen.
-            <section className={cn("flex flex-col gap-4", focusedField && "pointer-coarse:pb-[100dvh]")}>
+            <section className="flex flex-col gap-4">
               <GuessField
                 id="track-guess"
                 label="Song"

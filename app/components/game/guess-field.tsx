@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Lock, X } from "lucide-react";
 
 import { Input } from "~/components/ui/input";
@@ -7,45 +8,39 @@ import type { CatalogAutocompletePack } from "~/lib/gamepack";
 import { cn } from "~/lib/utils";
 
 const MIN_QUERY_LENGTH = 2;
-const SCREEN_MARGIN_PX = 10;
+const LIST_MARGIN_PX = 18;
 const LIST_MAX_PX = 224;
 const LIST_MIN_PX = 112;
 
 /**
- * Moves the field to the top of what is visible above the on-screen keyboard and fits the list in
- * the space below it. iOS only scrolls when the input itself is covered, never for the list.
+ * Fits the list between the field and the on-screen keyboard. The page itself puts the active field
+ * at the top, so nothing scrolls; only if iOS has moved the view anyway is it put back.
  */
-function useRoomForSuggestions(active: boolean) {
+function useListAboveKeyboard(active: boolean) {
   const fieldRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = window.visualViewport;
     if (!active || !viewport || !window.matchMedia("(pointer: coarse)").matches) {
       return;
     }
 
-    const align = () => {
+    const fit = () => {
       const field = fieldRef.current;
       if (!field) {
         return;
       }
 
-      const { top, height } = field.getBoundingClientRect();
-      const listSpace = viewport.height - height - SCREEN_MARGIN_PX * 3;
-      field.style.setProperty("--list-max", `${Math.max(LIST_MIN_PX, Math.min(LIST_MAX_PX, listSpace))}px`);
-      const distance = top - viewport.offsetTop - SCREEN_MARGIN_PX;
-      if (Math.abs(distance) > 4) {
-        window.scrollBy({ top: distance, behavior: "smooth" });
+      if (window.scrollY > 0 || viewport.offsetTop > 0) {
+        window.scrollTo({ top: 0, behavior: "instant" });
       }
+      const space = viewport.height - field.getBoundingClientRect().bottom - LIST_MARGIN_PX;
+      field.style.setProperty("--list-max", `${Math.max(LIST_MIN_PX, Math.min(LIST_MAX_PX, space))}px`);
     };
 
-    // Once the record above has finished shrinking, and again whenever the keyboard changes size.
-    const settleTimer = window.setTimeout(align, 320);
-    viewport.addEventListener("resize", align);
-    return () => {
-      window.clearTimeout(settleTimer);
-      viewport.removeEventListener("resize", align);
-    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => viewport.removeEventListener("resize", fit);
   }, [active]);
 
   return fieldRef;
@@ -85,7 +80,7 @@ export function GuessField({
   onClear: () => void;
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
-  const fieldRef = useRoomForSuggestions(focused && !selected);
+  const fieldRef = useListAboveKeyboard(focused && !selected);
   const open = focused && !disabled && !selected && query.trim().length >= MIN_QUERY_LENGTH;
   const suggestions = useMemo(() => (open ? searchAutocomplete(index, query, 8) : []), [index, open, query]);
 
@@ -134,7 +129,7 @@ export function GuessField({
   }
 
   return (
-    <div ref={fieldRef} className="relative z-20 focus-within:z-30">
+    <div ref={fieldRef} className={cn("relative z-20 focus-within:z-30", focused && "pointer-coarse:order-first")}>
       <label htmlFor={id} className="mb-1 block text-lg font-bold">
         {label}
       </label>
@@ -145,6 +140,9 @@ export function GuessField({
         placeholder={placeholder}
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
+        // Arrives just before the focus. iOS decides whether to move the page by where the field is
+        // at that moment, so it has to be in its final place by then.
+        onMouseDown={() => flushSync(() => onFocusChange(true))}
         onFocus={() => onFocusChange(true)}
         onBlur={() => onFocusChange(false)}
         onKeyDown={onKeyDown}
